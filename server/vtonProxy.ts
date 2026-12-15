@@ -1,0 +1,367 @@
+import dns from 'node:dns';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Client, handle_file } from '@gradio/client';
+import type { Plugin } from 'vite';
+
+// Force IPv4 resolution first to avoid broken IPv6 routes on Hugging Face hosts
+dns.setDefaultResultOrder('ipv4first');
+
+type ProxyProviderId =
+  | 'auto'
+  | 'idm-vton'
+  | 'leffa'
+  | 'qwen-lightning'
+  | 'flux-kontext';
+
+interface VtonProxyBody {
+  person4x3Base64: string;
+  personPadded3x4Base64: string;
+  isLandscapeWebcam: boolean;
+  garmentCatalogBase64: string;
+  editPrompt: string;
+  garmentDescription: string;
+  provider?: ProxyProviderId;
+  hfToken?: string;
+}
+
+interface ProviderDef {
+  id: Exclude<ProxyProviderId, 'auto'>;
+  spaceUrl: string;
+  label: string;
+  mode: 'vton-3x4' | 'image-edit';
+}
+
+const PROVIDERS: Record<Exclude<ProxyProviderId, 'auto'>, ProviderDef> = {
+  'idm-vton': {
+    id: 'idm-vton',
+    spaceUrl: 'https://yisol-idm-vton.hf.space',
+    label: 'IDM-VTON (ECCV 2024)',
+    mode: 'vton-3x4',
+  },
+  leffa: {
+    id: 'leffa',
+    spaceUrl: 'https://franciszzj-leffa.hf.space',
+    label: 'Leffa (CVPR 2025)',
+    mode: 'vton-3x4',
+  },
+  'qwen-lightning': {
+    id: 'qwen-lightning',
+    spaceUrl: 'https://akhaliq-qwen-image-edit-2511-lightning.hf.space',
+    label: 'Qwen-Image-Edit Lightning',
+    mode: 'image-edit',
+  },
+  'flux-kontext': {
+    id: 'flux-kontext',
+    spaceUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
+    label: 'FLUX.1 Kontext [dev]',
+    mode: 'image-edit',
+  },
+};
+
+function base64ToBlob(dataOrBase64: string, mimeType: string): Blob {
+  const clean = dataOrBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  const buf = Buffer.from(clean, 'base64');
+  return new Blob([buf], { type: mimeType });
+}
+
+function readJsonBody(req: IncomingMessage): Promise<VtonProxyBody> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const maxBytes = 25 * 1024 * 1024;
+
+    req.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        reject(new Error('Request payload exceeds 25 MB limit.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(JSON.parse(raw) as VtonProxyBody);
+      } catch {
+        reject(new Error('Invalid JSON request body.'));
+      }
+    });
+    req.on('error', (err) => reject(err));
+  });
+}
+
+function extractResultUrl(item: unknown, spaceRoot?: string): string | null {
+  if (!item) return null;
+  if (Array.isArray(item)) {
+    for (const entry of item) {
+      const found = extractResultUrl(entry, spaceRoot);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof item === 'string') {
+    if (item.startsWith('http://') || item.startsWith('https://')) {
+      return item;
+    }
+    if (spaceRoot) {
+      return `${spaceRoot.replace(/\/$/, '')}/file=${item.replace(/^\//, '')}`;
+    }
+    return item;
+  }
+  if (typeof item === 'object') {
+    const rec = item as Record<string, unknown>;
+    if (rec.image) {
+      const nested = extractResultUrl(rec.image, spaceRoot);
+      if (nested) return nested;
+    }
+    if (typeof rec.url === 'string' && rec.url.length > 0) {
+      return rec.url;
+    }
+    if (typeof rec.path === 'string' && rec.path.length > 0) {
+      if (rec.path.startsWith('http')) return rec.path;
+      if (spaceRoot) {
+        return `${spaceRoot.replace(/\/$/, '')}/file=${rec.path.replace(/^\//, '')}`;
+      }
+      return rec.path;
+    }
+  }
+  return null;
+}
+
+async function downloadAsDataUrl(
+  remoteUrl: string,
+  hfToken?: string
+): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (hfToken && hfToken.startsWith('hf_')) {
+    headers.Authorization = `Bearer ${hfToken}`;
+  }
+  const resp = await fetch(remoteUrl, { headers });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch generated image (${resp.status}).`);
+  }
+  const contentType = resp.headers.get('content-type') || 'image/png';
+  const arrBuf = await resp.arrayBuffer();
+  const b64 = Buffer.from(arrBuf).toString('base64');
+  return `data:${contentType};base64,${b64}`;
+}
+
+function formatErr(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return 'Unknown error';
+  }
+}
+
+async function invokeProvider(
+  def: ProviderDef,
+  body: VtonProxyBody,
+  person4x3Blob: Blob,
+  personPadded3x4Blob: Blob,
+  garmentBlob: Blob,
+  hfToken?: string
+): Promise<{ imageDataUrl: string; modelUsed: string; cropTop4x3: boolean }> {
+  const connectOpts: NonNullable<Parameters<typeof Client.connect>[1]> = {};
+  if (hfToken && hfToken.startsWith('hf_')) {
+    connectOpts.token = hfToken as `hf_${string}`;
+  }
+
+  const client = await Client.connect(def.spaceUrl, connectOpts);
+  try {
+    let endpoint = '/tryon';
+    let args: unknown[];
+
+    if (def.id === 'idm-vton') {
+      endpoint = '/tryon';
+      args = [
+        {
+          background: handle_file(personPadded3x4Blob),
+          layers: [],
+          composite: null,
+        },
+        handle_file(garmentBlob),
+        body.garmentDescription,
+        true,
+        false,
+        26,
+        42,
+      ];
+    } else if (def.id === 'leffa') {
+      endpoint = '/leffa_predict_vt';
+      args = [
+        handle_file(personPadded3x4Blob),
+        handle_file(garmentBlob),
+        false,
+        30,
+        2.5,
+        42,
+        'viton_hd',
+        'upper_body',
+        false,
+      ];
+    } else if (def.id === 'qwen-lightning') {
+      endpoint = '/infer';
+      args = [
+        handle_file(person4x3Blob),
+        body.editPrompt,
+        42,
+        false,
+        1.0,
+        4,
+      ];
+    } else {
+      endpoint = '/infer';
+      args = [
+        handle_file(person4x3Blob),
+        body.editPrompt,
+        42,
+        false,
+        2.5,
+        24,
+      ];
+    }
+
+    const res = await client.predict(endpoint, args);
+    const data = Array.isArray(res.data) ? res.data : [];
+    const rawUrl = extractResultUrl(data[0], client.config?.root ?? def.spaceUrl);
+    if (!rawUrl) {
+      throw new Error(`${def.label} returned an empty image payload.`);
+    }
+
+    const imageDataUrl = await downloadAsDataUrl(rawUrl, hfToken);
+    return {
+      imageDataUrl,
+      modelUsed: def.label,
+      cropTop4x3: def.mode === 'vton-3x4' && Boolean(body.isLandscapeWebcam),
+    };
+  } finally {
+    client.close();
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded) return;
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(payload));
+}
+
+function attachVtonMiddleware(
+  middlewares: {
+    use: (
+      path: string,
+      fn: (
+        req: IncomingMessage,
+        res: ServerResponse,
+        next: (err?: unknown) => void
+      ) => void
+    ) => void;
+  }
+): void {
+  middlewares.use('/api/vton', (req, res, next) => {
+    if (req.method !== 'POST') {
+      next();
+      return;
+    }
+
+    let clientClosed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
+    });
+
+    const start = Date.now();
+
+    void (async () => {
+      try {
+        const body = await readJsonBody(req);
+        const person4x3Blob = base64ToBlob(body.person4x3Base64, 'image/jpeg');
+        const personPadded3x4Blob = base64ToBlob(
+          body.personPadded3x4Base64,
+          'image/jpeg'
+        );
+        const garmentBlob = base64ToBlob(body.garmentCatalogBase64, 'image/png');
+        const trimmedToken = body.hfToken?.trim();
+        const hasToken = Boolean(trimmedToken && trimmedToken.startsWith('hf_'));
+
+        const chosen = body.provider ?? 'auto';
+        const queue: ProviderDef[] =
+          chosen === 'auto'
+            ? hasToken
+              ? [
+                  PROVIDERS['qwen-lightning'],
+                  PROVIDERS['flux-kontext'],
+                  PROVIDERS['idm-vton'],
+                  PROVIDERS.leffa,
+                ]
+              : [
+                  PROVIDERS['idm-vton'],
+                  PROVIDERS.leffa,
+                  PROVIDERS['qwen-lightning'],
+                  PROVIDERS['flux-kontext'],
+                ]
+            : [PROVIDERS[chosen]];
+
+        const errors: string[] = [];
+
+        for (const def of queue) {
+          if (clientClosed) return;
+          try {
+            const result = await invokeProvider(
+              def,
+              body,
+              person4x3Blob,
+              personPadded3x4Blob,
+              garmentBlob,
+              trimmedToken
+            );
+            if (clientClosed) return;
+            const elapsedSeconds = Math.max(
+              1,
+              Math.round((Date.now() - start) / 100) / 10
+            );
+            sendJson(res, 200, {
+              ok: true,
+              ...result,
+              elapsedSeconds,
+            });
+            return;
+          } catch (err) {
+            errors.push(`${def.label}: ${formatErr(err)}`);
+          }
+        }
+
+        if (!clientClosed) {
+          sendJson(res, 502, {
+            ok: false,
+            error: `All open-source AI endpoints failed. ${errors.join(' | ')}`,
+          });
+        }
+      } catch (err) {
+        if (!clientClosed) {
+          sendJson(res, 400, {
+            ok: false,
+            error: formatErr(err),
+          });
+        }
+      }
+    })();
+  });
+}
+
+export function vtonProxyPlugin(): Plugin {
+  return {
+    name: 'vton-ipv4-proxy',
+    configureServer(server) {
+      attachVtonMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attachVtonMiddleware(server.middlewares);
+    },
+  };
+}
