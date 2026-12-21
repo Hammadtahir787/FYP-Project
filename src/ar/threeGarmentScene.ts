@@ -9,6 +9,10 @@ import {
   deformGarmentMesh,
   normalizeLoadedGltf,
 } from './garmentMeshes';
+import {
+  preloadGarmentPhotos,
+  subscribeGarmentPhotosLoaded,
+} from './garmentPhotoAssets';
 import type { TrackedPose } from './poseTracker';
 
 export interface PoseRenderOptions {
@@ -29,11 +33,13 @@ function clamp(val: number, min: number, max: number): number {
 }
 
 export class ThreeGarmentScene {
+  private canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
-  private camera: THREE.OrthographicCamera;
+  private camera: THREE.PerspectiveCamera;
   private width = 640;
   private height = 480;
+  private fovDeg = 38;
 
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
@@ -41,13 +47,16 @@ export class ThreeGarmentScene {
 
   private activeGroup: THREE.Group | null = null;
   private activeBuiltInType: GarmentType | null = null;
+  private activeColorHex = '#18181B';
   private isCustomModel = false;
   private tintCustomModel = false;
   private bakedAiLayer: BakedAiGarmentLayer | null = null;
   private bakedAiGroup: THREE.Group | null = null;
   private builtInCache = new Map<GarmentType, THREE.Group>();
+  private unsubscribePhotos: (() => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
@@ -56,26 +65,39 @@ export class ThreeGarmentScene {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.02;
 
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.OrthographicCamera(
-      -this.width / 2,
-      this.width / 2,
-      this.height / 2,
-      -this.height / 2,
-      -1000,
-      1000
+    const camZ =
+      this.height / 2 / Math.tan(THREE.MathUtils.degToRad(this.fovDeg / 2));
+    this.camera = new THREE.PerspectiveCamera(
+      this.fovDeg,
+      this.width / this.height,
+      10,
+      4000
     );
-    this.camera.position.z = 500;
+    this.camera.position.set(0, 0, camZ);
 
-    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0x475569, 1.55);
-    this.keyLight = new THREE.DirectionalLight(0xffffff, 0.85);
-    this.keyLight.position.set(160, 240, 420);
-    this.rimLight = new THREE.DirectionalLight(0xe2e8f0, 0.45);
-    this.rimLight.position.set(-200, -80, 260);
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 1.5);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 0.95);
+    this.keyLight.position.set(180, 260, 520);
+    this.rimLight = new THREE.DirectionalLight(0xe2e8f0, 0.5);
+    this.rimLight.position.set(-220, -60, 320);
 
     this.scene.add(this.hemiLight, this.keyLight, this.rimLight);
+
+    preloadGarmentPhotos();
+    this.unsubscribePhotos = subscribeGarmentPhotosLoaded(() => {
+      if (this.activeGroup && !this.isCustomModel && !this.bakedAiLayer) {
+        applyGarmentColor(this.activeGroup, this.activeColorHex, false, true);
+      }
+    });
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
   }
 
   resize(width: number, height: number): void {
@@ -87,10 +109,9 @@ export class ThreeGarmentScene {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h, false);
 
-    this.camera.left = -w / 2;
-    this.camera.right = w / 2;
-    this.camera.top = h / 2;
-    this.camera.bottom = -h / 2;
+    const camZ = h / 2 / Math.tan(THREE.MathUtils.degToRad(this.fovDeg / 2));
+    this.camera.aspect = w / h;
+    this.camera.position.set(0, 0, camZ);
     this.camera.updateProjectionMatrix();
   }
 
@@ -204,6 +225,7 @@ export class ThreeGarmentScene {
       this.scene.add(cached);
     }
 
+    this.activeColorHex = colorHex;
     applyGarmentColor(this.activeGroup, colorHex, false, forceRefresh);
   }
 
@@ -270,6 +292,7 @@ export class ThreeGarmentScene {
     if (!this.activeGroup || this.bakedAiLayer) return;
     if (this.isCustomModel && !this.tintCustomModel) return;
 
+    this.activeColorHex = colorHex;
     applyGarmentColor(
       this.activeGroup,
       colorHex,
@@ -326,6 +349,7 @@ export class ThreeGarmentScene {
     }
 
     this.activeGroup.visible = true;
+    this.activeGroup.rotation.order = 'YXZ';
 
     const anchor = pose.neckAnchor;
     const worldX = anchor.x - this.width / 2;
@@ -335,6 +359,11 @@ export class ThreeGarmentScene {
     const widthMul = options.fitProfile?.widthScale ?? 1.08;
     const dropMul = options.fitProfile?.torsoDropScale ?? 1.0;
 
+    // Compensate 2D projected shoulder width for 3D body yaw rotation and outer deltoid thickness (1.14x joint span)
+    const trueShoulderWidth3D =
+      pose.shoulderWidth / Math.max(0.5, Math.cos(pose.yawAngle));
+    const outerShoulderWidth3D = trueShoulderWidth3D * 1.14;
+
     if (this.bakedAiLayer && this.bakedAiGroup === this.activeGroup) {
       this.deformBakedMesh(this.activeGroup, pose);
 
@@ -343,7 +372,7 @@ export class ThreeGarmentScene {
         this.bakedAiLayer.refShoulderWidthNorm * this.width
       );
       const ratio =
-        (pose.shoulderWidth / refSwPx) *
+        (outerShoulderWidth3D / refSwPx) *
         (widthMul / 1.08) *
         1.05 *
         options.scaleAdjust;
@@ -352,15 +381,19 @@ export class ThreeGarmentScene {
 
       const dRoll = pose.rollAngle - this.bakedAiLayer.refRollAngle;
       const dYaw = pose.yawAngle - this.bakedAiLayer.refYawAngle;
-      this.activeGroup.rotation.set(0, dYaw * 0.45, -dRoll);
+      this.activeGroup.rotation.set(pose.pitchAngle, dYaw, -dRoll);
     } else if (this.isCustomModel) {
       const scaleX =
-        pose.shoulderWidth * 1.38 * (widthMul / 1.08) * options.scaleAdjust;
+        outerShoulderWidth3D * 1.32 * (widthMul / 1.08) * options.scaleAdjust;
       const scaleY =
         pose.torsoHeight * 1.15 * dropMul * options.scaleAdjust;
-      const scaleZ = scaleX * 0.65;
+      const scaleZ = scaleX * 0.72;
       this.activeGroup.scale.set(scaleX, scaleY, scaleZ);
-      this.activeGroup.rotation.set(0, pose.yawAngle * 0.55, -pose.rollAngle);
+      this.activeGroup.rotation.set(
+        pose.pitchAngle,
+        pose.yawAngle,
+        -pose.rollAngle
+      );
     } else {
       if (this.activeBuiltInType) {
         deformGarmentMesh(
@@ -370,14 +403,19 @@ export class ThreeGarmentScene {
           options.sleeveType
         );
       }
-      const scaleX = (pose.shoulderWidth * widthMul / 0.48) * options.scaleAdjust;
+      const scaleX =
+        ((outerShoulderWidth3D * widthMul) / 0.48) * options.scaleAdjust;
       const torsoTarget =
-        Math.max(pose.shoulderWidth * 1.38, pose.torsoHeight * 1.12) * dropMul;
+        Math.max(outerShoulderWidth3D * 1.3, pose.torsoHeight * 1.16) * dropMul;
       const scaleY = (torsoTarget / 0.77) * options.scaleAdjust;
       const scaleZ =
-        pose.shoulderWidth * (widthMul / 1.08) * 0.92 * options.scaleAdjust;
+        outerShoulderWidth3D * (widthMul / 1.08) * 1.15 * options.scaleAdjust;
       this.activeGroup.scale.set(scaleX, scaleY, scaleZ);
-      this.activeGroup.rotation.set(0, pose.yawAngle * 0.55, -pose.rollAngle);
+      this.activeGroup.rotation.set(
+        pose.pitchAngle,
+        pose.yawAngle,
+        -pose.rollAngle
+      );
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -412,6 +450,7 @@ export class ThreeGarmentScene {
   }
 
   dispose(): void {
+    this.unsubscribePhotos?.();
     for (const group of this.builtInCache.values()) {
       this.disposeGroupResources(group);
     }

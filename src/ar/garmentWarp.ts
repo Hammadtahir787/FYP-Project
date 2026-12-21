@@ -210,7 +210,7 @@ export function drawArticulatedGarment2D(
   );
   const torsoDown = { x: -shoulderVec.y, y: shoulderVec.x };
 
-  const torsoW = pose.shoulderWidth * fitProfile.widthScale * scaleAdjust;
+  const torsoW = pose.shoulderWidth * 1.14 * fitProfile.widthScale * scaleAdjust;
   const halfTorsoW = torsoW / 2;
 
   const baseTorsoH = Math.max(

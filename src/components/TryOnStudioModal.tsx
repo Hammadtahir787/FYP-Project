@@ -477,7 +477,8 @@ export function TryOnStudioModal({
               videoEl.videoWidth,
               videoEl.videoHeight,
               stageW,
-              stageH
+              stageH,
+              poseRes.worldLandmarks?.[0]
             );
 
             const snapshot = tailorMachineRef.current.update(
@@ -546,7 +547,14 @@ export function TryOnStudioModal({
                 });
               }
             } else {
-              // Synchronized Real-Time Sleeve-Aware & Size-Proportional Cloth Rendering
+              // Synchronized Full-3D Volumetric WebGL Garment + Segmentation Occlusion
+              scene.updatePose(currentPose, {
+                visible: allowGarmentRender && renderModeRef.current === '3d',
+                scaleAdjust: sAdj,
+                yOffsetPx: yOff,
+                sleeveType: activeProductRef.current.sleeve_type,
+                fitProfile: activeFitProfile,
+              });
               const liveCtx = liveCanvas.getContext('2d');
               if (liveCtx) {
                 clothReplacer.processAndRender(
@@ -566,6 +574,12 @@ export function TryOnStudioModal({
                     scaleAdjust: sAdj,
                     yOffsetPx: yOff,
                     showSkeleton: showSkeletonRef.current,
+                    threeCanvas:
+                      allowGarmentRender && renderModeRef.current === '3d'
+                        ? scene.getCanvas()
+                        : null,
+                    onSampleAmbient: (r, g, b) =>
+                      scene.updateAmbientLighting(r, g, b),
                   }
                 );
               }
@@ -1575,7 +1589,9 @@ export function TryOnStudioModal({
                         ? 'Original Feed'
                         : custom3dMode
                           ? 'Custom 3D Mesh'
-                          : 'Smart Tailor Live'}
+                          : renderMode === '3d'
+                            ? '3D Volumetric AR'
+                            : '2D Articulated Warp'}
                   </div>
                 </div>
               </div>

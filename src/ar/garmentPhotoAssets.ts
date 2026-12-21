@@ -6,6 +6,7 @@ const GARMENT_TYPES: GarmentType[] = ['tshirt', 'hoodie', 'polo', 'jacket'];
 
 const loadedImages = new Map<GarmentType, HTMLImageElement>();
 const tintedCanvasCache = new Map<string, HTMLCanvasElement>();
+const backCanvasCache = new Map<string, HTMLCanvasElement>();
 const listeners = new Set<() => void>();
 let preloadStarted = false;
 
@@ -103,5 +104,100 @@ export function getPhotographicGarmentCanvas(
   ctx.restore();
 
   tintedCanvasCache.set(key, canvas);
+  return canvas;
+}
+
+export function getBackGarmentCanvas(
+  type: GarmentType,
+  colorHex: string
+): HTMLCanvasElement {
+  const frontCanvas = getPhotographicGarmentCanvas(type, colorHex);
+  const loadedFlag = isGarmentPhotoLoaded(type) ? '1' : '0';
+  const key = `${type}:${colorHex.toLowerCase()}:${loadedFlag}`;
+
+  const cached = backCanvasCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return frontCanvas;
+
+  ctx.save();
+  ctx.translate(size, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(frontCanvas, 0, 0, size, size);
+  ctx.restore();
+
+  // Sample clean chest fabric patch to cover front scoop/zipper/placket on back shell
+  const patch = document.createElement('canvas');
+  patch.width = 64;
+  patch.height = 64;
+  const pctx = patch.getContext('2d');
+  if (pctx) {
+    pctx.drawImage(
+      frontCanvas,
+      frontCanvas.width * 0.31,
+      frontCanvas.height * 0.28,
+      frontCanvas.width * 0.14,
+      frontCanvas.height * 0.16,
+      0,
+      0,
+      64,
+      64
+    );
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(
+      size * 0.5,
+      size * 0.165,
+      size * 0.135,
+      size * 0.085,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.clip();
+    ctx.drawImage(patch, size * 0.34, size * 0.07, size * 0.32, size * 0.2);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+    ctx.fillRect(size * 0.34, size * 0.07, size * 0.32, size * 0.2);
+    ctx.restore();
+
+    if (type === 'polo' || type === 'jacket' || type === 'hoodie') {
+      const centerStrip = ctx.createLinearGradient(size * 0.41, 0, size * 0.59, 0);
+      centerStrip.addColorStop(0, 'rgba(0,0,0,0)');
+      centerStrip.addColorStop(0.25, 'rgba(0,0,0,1)');
+      centerStrip.addColorStop(0.75, 'rgba(0,0,0,1)');
+      centerStrip.addColorStop(1, 'rgba(0,0,0,0)');
+
+      const stripCanvas = document.createElement('canvas');
+      stripCanvas.width = size;
+      stripCanvas.height = size;
+      const sctx = stripCanvas.getContext('2d');
+      if (sctx) {
+        sctx.drawImage(patch, size * 0.41, size * 0.16, size * 0.18, size * 0.78);
+        sctx.globalCompositeOperation = 'destination-in';
+        sctx.fillStyle = centerStrip;
+        sctx.fillRect(size * 0.41, size * 0.16, size * 0.18, size * 0.78);
+
+        ctx.save();
+        ctx.globalAlpha = 0.9;
+        ctx.drawImage(stripCanvas, 0, 0);
+        ctx.restore();
+      }
+    }
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.translate(size, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(frontCanvas, 0, 0, size, size);
+  ctx.restore();
+
+  backCanvasCache.set(key, canvas);
   return canvas;
 }

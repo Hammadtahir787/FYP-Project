@@ -1,22 +1,24 @@
 import * as THREE from 'three';
 import type { GarmentType, SleeveType } from '../types/product';
 import { computeSleeveTargets } from './garmentFitting';
-import { getPhotographicGarmentCanvas } from './garmentPhotoAssets';
+import {
+  getBackGarmentCanvas,
+  getPhotographicGarmentCanvas,
+} from './garmentPhotoAssets';
 import type { TrackedPose } from './poseTracker';
 
 const threeTextureCache = new Map<string, THREE.CanvasTexture>();
+const threeBackTextureCache = new Map<string, THREE.CanvasTexture>();
 const normalMapCache = new Map<GarmentType, THREE.Texture>();
 const textureLoader = new THREE.TextureLoader();
 
 function getRestArmAngles(type: GarmentType): { left: number; right: number } {
   if (type === 'tshirt' || type === 'polo') {
-    // ~35 degrees outward from vertical down
     return {
       left: Math.PI / 2 + 0.61,
       right: Math.PI / 2 - 0.61,
     };
   }
-  // Hoodie & jacket: ~22 degrees outward from vertical down
   return {
     left: Math.PI / 2 + 0.38,
     right: Math.PI / 2 - 0.38,
@@ -58,6 +60,31 @@ export function getThreeGarmentTexture(
   return texture;
 }
 
+export function getThreeBackGarmentTexture(
+  type: GarmentType,
+  colorHex: string,
+  forceRefresh = false
+): THREE.CanvasTexture {
+  const canvas = getBackGarmentCanvas(type, colorHex);
+  const key = `${type}:${colorHex.toLowerCase()}`;
+  const cached = threeBackTextureCache.get(key);
+  if (cached) {
+    if (forceRefresh || cached.image !== canvas) {
+      cached.image = canvas;
+      cached.needsUpdate = true;
+    }
+    return cached;
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+
+  threeBackTextureCache.set(key, texture);
+  return texture;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -67,14 +94,9 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-export function createBuiltInGarment(
-  type: GarmentType,
-  colorHex: string
-): THREE.Group {
-  const group = new THREE.Group();
-
-  // 40x40 subdivided cloth plane shifted so collarbone (v_top=0.18) sits at (0,0,0)
-  const geom = new THREE.PlaneGeometry(1, 1, 40, 40);
+function buildVolumetricShellGeometry(isBack: boolean): THREE.PlaneGeometry {
+  // 44x44 subdivided cloth surface shifted so collarbone (v_top=0.18) sits at (0,0,0)
+  const geom = new THREE.PlaneGeometry(1, 1, 44, 44);
   geom.translate(0, -0.32, 0);
 
   const pos = geom.attributes.position;
@@ -83,53 +105,100 @@ export function createBuiltInGarment(
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
     const vy = pos.getY(i);
-    const chestCurve = Math.cos(vx * 2.35) * 0.11;
-    const upperChest = Math.exp(-Math.pow((vy + 0.18) / 0.34, 2)) * 0.045;
-    const drapeRipple = Math.sin(vx * 14 + vy * 4) * 0.006;
-    const vz = chestCurve + upperChest + drapeRipple;
+
+    // Cylindrical torso wrap around ribcage (front +0.22 center chest wrapping back to -0.04 at side seams)
+    const torsoParam = clamp(vx / 0.25, -1, 1);
+    const cylinderZ = Math.cos(torsoParam * Math.PI * 0.54) * 0.22 - 0.03;
+
+    // Sleeves curve gently back & cylindrical around upper arm
+    const sleeveWeight = smoothstep(0.22, 0.34, Math.abs(vx));
+    const sleeveArch =
+      Math.cos(clamp((vy + 0.14) / 0.26, -1.4, 1.4)) * 0.075 - 0.02;
+
+    const upperChest = Math.exp(-Math.pow((vy + 0.18) / 0.32, 2)) * 0.045;
+    const drapeRipple = Math.sin(vx * 16 + vy * 5) * 0.006;
+
+    const frontZ =
+      cylinderZ * (1 - sleeveWeight * 0.65) +
+      sleeveArch * sleeveWeight +
+      upperChest * (1 - sleeveWeight * 0.5) +
+      drapeRipple;
+
+    // Back shell wraps behind the body to form a closed 3D garment volume
+    const vz = isBack ? frontZ * 0.88 - 0.01 : frontZ;
     pos.setZ(i, vz);
 
     restPositions[i * 3] = vx;
     restPositions[i * 3 + 1] = vy;
     restPositions[i * 3 + 2] = vz;
   }
+
   geom.computeVertexNormals();
   geom.userData.restPositions = restPositions;
+  return geom;
+}
+
+export function createBuiltInGarment(
+  type: GarmentType,
+  colorHex: string
+): THREE.Group {
+  const group = new THREE.Group();
+
+  const frontGeom = buildVolumetricShellGeometry(false);
+  const backGeom = buildVolumetricShellGeometry(true);
 
   const colorMap = getThreeGarmentTexture(type, colorHex);
+  const backMap = getThreeBackGarmentTexture(type, colorHex);
   const normalMap = getGarmentNormalMap(type);
-
-  // Soft contact shadow directly behind the garment mesh
-  const shadowMat = new THREE.MeshBasicMaterial({
-    map: colorMap,
-    color: new THREE.Color(0x020617),
-    transparent: true,
-    opacity: 0.25,
-    alphaTest: 0.03,
-    depthWrite: false,
-  });
-  const shadowMesh = new THREE.Mesh(geom, shadowMat);
-  shadowMesh.position.set(0, -0.02, -0.045);
-  shadowMesh.scale.set(1.015, 1.015, 1);
-  shadowMesh.userData.isContactShadow = true;
-  shadowMesh.userData.garmentType = type;
 
   const clothMat = new THREE.MeshStandardMaterial({
     map: colorMap,
     normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.9, 0.9),
     transparent: true,
-    alphaTest: 0.03,
-    side: THREE.DoubleSide,
-    roughness: type === 'jacket' ? 0.54 : 0.86,
-    metalness: type === 'jacket' ? 0.06 : 0.03,
+    alphaTest: 0.04,
+    side: THREE.FrontSide,
+    roughness: type === 'jacket' ? 0.52 : 0.84,
+    metalness: type === 'jacket' ? 0.07 : 0.02,
   });
 
-  const clothMesh = new THREE.Mesh(geom, clothMat);
-  clothMesh.userData.isBuiltInCloth = true;
-  clothMesh.userData.garmentType = type;
+  const backMat = new THREE.MeshStandardMaterial({
+    map: backMap,
+    normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    color: new THREE.Color(0xe2e8f0),
+    transparent: true,
+    alphaTest: 0.04,
+    side: THREE.FrontSide,
+    roughness: type === 'jacket' ? 0.56 : 0.88,
+    metalness: 0.02,
+  });
 
-  group.add(shadowMesh, clothMesh);
+  const frontMesh = new THREE.Mesh(frontGeom, clothMat);
+  frontMesh.userData.isBuiltInCloth = true;
+  frontMesh.userData.garmentType = type;
+
+  // Back shell rotated 180 deg around Y so outward normals face -Z and inside collar is visible
+  const backMesh = new THREE.Mesh(backGeom, backMat);
+  backMesh.rotation.y = Math.PI;
+  backMesh.userData.isBuiltInBack = true;
+  backMesh.userData.garmentType = type;
+
+  // Inner back-face of front shell (darker interior collar/hem depth when viewing from steep angles)
+  const innerMat = new THREE.MeshStandardMaterial({
+    map: backMap,
+    color: new THREE.Color(0x94a3b8),
+    transparent: true,
+    alphaTest: 0.04,
+    side: THREE.BackSide,
+    roughness: 0.92,
+  });
+  const innerMesh = new THREE.Mesh(backGeom, innerMat);
+  innerMesh.rotation.y = Math.PI;
+  innerMesh.userData.isBuiltInBack = true;
+  innerMesh.userData.garmentType = type;
+
+  group.add(backMesh, innerMesh, frontMesh);
   return group;
 }
 
@@ -183,47 +252,57 @@ export function deformGarmentMesh(
       : rightUpperAngle;
 
   const rawLeftTheta = -clamp(
-    (leftSeg1Angle - pose.rollAngle - restAngles.left) * 0.72,
-    -0.6,
-    0.6
+    (leftSeg1Angle - pose.rollAngle - restAngles.left) * 0.76,
+    -0.65,
+    0.65
   );
   const rawRightTheta = -clamp(
-    (rightSeg1Angle - pose.rollAngle - restAngles.right) * 0.72,
-    -0.6,
-    0.6
+    (rightSeg1Angle - pose.rollAngle - restAngles.right) * 0.76,
+    -0.65,
+    0.65
   );
 
   const rawLeftForeTheta =
     sleeveType === 'full'
       ? -clamp(
-          (leftSeg2Angle - pose.rollAngle - restAngles.left) * 0.82 -
+          (leftSeg2Angle - pose.rollAngle - restAngles.left) * 0.85 -
             rawLeftTheta,
-          -0.65,
-          0.65
+          -0.7,
+          0.7
         )
       : 0;
   const rawRightForeTheta =
     sleeveType === 'full'
       ? -clamp(
-          (rightSeg2Angle - pose.rollAngle - restAngles.right) * 0.82 -
+          (rightSeg2Angle - pose.rollAngle - restAngles.right) * 0.85 -
             rawRightTheta,
-          -0.65,
-          0.65
+          -0.7,
+          0.7
         )
       : 0;
+
+  // 3D arm forward/backward Z offsets
+  const leftEndZ =
+    sleeveType === 'half' ? pose.leftElbowZ * 0.72 : pose.leftWristZ;
+  const rightEndZ =
+    sleeveType === 'half' ? pose.rightElbowZ * 0.72 : pose.rightWristZ;
 
   const hipSway = clamp(
     (pose.hipCenter.x - pose.neckAnchor.x) / Math.max(pose.shoulderWidth, 1) +
       Math.sin(pose.rollAngle) * 0.35,
-    -0.18,
-    0.18
+    -0.2,
+    0.2
   );
 
   for (const child of group.children) {
-    if (!(child instanceof THREE.Mesh) || !child.userData.isBuiltInCloth) {
+    if (
+      !(child instanceof THREE.Mesh) ||
+      (!child.userData.isBuiltInCloth && !child.userData.isBuiltInBack)
+    ) {
       continue;
     }
 
+    const isBack = Boolean(child.userData.isBuiltInBack);
     const geom = child.geometry as THREE.BufferGeometry;
     const rest = geom.userData.restPositions as Float32Array | undefined;
     if (!rest) continue;
@@ -232,13 +311,17 @@ export function deformGarmentMesh(
     const arr = posAttr.array as Float32Array;
     const count = posAttr.count;
 
-    // Shoulder & elbow pivots in normalized garment coords
     const pivotLX = -0.27;
     const pivotRX = 0.27;
     const pivotY = -0.04;
     const elbowLX = -0.36;
     const elbowRX = 0.36;
     const elbowY = -0.38;
+
+    const leftThetaEff = isBack ? -rawLeftTheta : rawLeftTheta;
+    const rightThetaEff = isBack ? -rawRightTheta : rawRightTheta;
+    const leftForeEff = isBack ? -rawLeftForeTheta : rawLeftForeTheta;
+    const rightForeEff = isBack ? -rawRightForeTheta : rawRightForeTheta;
 
     for (let i = 0; i < count; i++) {
       const idx = i * 3;
@@ -248,37 +331,44 @@ export function deformGarmentMesh(
 
       let nx = rx;
       let ny = ry;
+      let nz = rz;
 
       const maxSleeveY = sleeveType === 'full' ? -0.82 : -0.42;
 
-      // Dynamic left sleeve articulation (single upper-arm segment for half, two-segment for full)
-      if (rx < -0.22 && ry > maxSleeveY) {
+      // Note: back mesh is rotated 180 deg around Y, so its -X corresponds to user's right (+X) and +Z to -Z
+      const onLeftVisual = isBack ? rx > 0.22 : rx < -0.22;
+      const onRightVisual = isBack ? rx < -0.22 : rx > 0.22;
+      const absRx = Math.abs(rx);
+
+      if (onLeftVisual && ry > maxSleeveY) {
         const w =
-          smoothstep(-0.22, -0.32, rx) *
+          smoothstep(0.22, 0.32, absRx) *
           (sleeveType === 'full' ? 1 : smoothstep(-0.42, -0.26, ry));
-        if (Math.abs(rawLeftTheta) > 0.005) {
-          const theta = rawLeftTheta * w;
+        const pLX = isBack ? -pivotLX : pivotLX;
+        const eLX = isBack ? -elbowLX : elbowLX;
+        if (Math.abs(leftThetaEff) > 0.005) {
+          const theta = leftThetaEff * w;
           const c = Math.cos(theta);
           const s = Math.sin(theta);
-          const dx = rx - pivotLX;
+          const dx = rx - pLX;
           const dy = ry - pivotY;
-          nx = pivotLX + dx * c - dy * s;
+          nx = pLX + dx * c - dy * s;
           ny = pivotY + dx * s + dy * c;
         }
         if (
           sleeveType === 'full' &&
-          (rx < -0.34 || ry < -0.36) &&
-          Math.abs(rawLeftForeTheta) > 0.005
+          (absRx > 0.34 || ry < -0.36) &&
+          Math.abs(leftForeEff) > 0.005
         ) {
           const fw =
-            Math.max(smoothstep(-0.34, -0.41, rx), smoothstep(-0.36, -0.48, ry)) *
+            Math.max(smoothstep(0.34, 0.41, absRx), smoothstep(-0.36, -0.48, ry)) *
             w;
-          const c1 = Math.cos(rawLeftTheta * w);
-          const s1 = Math.sin(rawLeftTheta * w);
-          const ex = pivotLX + (elbowLX - pivotLX) * c1 - (elbowY - pivotY) * s1;
-          const ey = pivotY + (elbowLX - pivotLX) * s1 + (elbowY - pivotY) * c1;
+          const c1 = Math.cos(leftThetaEff * w);
+          const s1 = Math.sin(leftThetaEff * w);
+          const ex = pLX + (eLX - pLX) * c1 - (elbowY - pivotY) * s1;
+          const ey = pivotY + (eLX - pLX) * s1 + (elbowY - pivotY) * c1;
 
-          const fTheta = rawLeftForeTheta * fw;
+          const fTheta = leftForeEff * fw;
           const c2 = Math.cos(fTheta);
           const s2 = Math.sin(fTheta);
           const fdx = nx - ex;
@@ -286,33 +376,42 @@ export function deformGarmentMesh(
           nx = ex + fdx * c2 - fdy * s2;
           ny = ey + fdx * s2 + fdy * c2;
         }
-      } else if (rx > 0.22 && ry > maxSleeveY) {
+        // Apply 3D arm forward/backward Z displacement
+        const armProgress = clamp((absRx - 0.22) / 0.24, 0, 1);
+        const zShift =
+          (sleeveType === 'full'
+            ? pose.leftElbowZ * (1 - armProgress * 0.5) + leftEndZ * (armProgress * 0.5)
+            : leftEndZ * armProgress) * 0.28;
+        nz = rz + (isBack ? -zShift : zShift) * w;
+      } else if (onRightVisual && ry > maxSleeveY) {
         const w =
-          smoothstep(0.22, 0.32, rx) *
+          smoothstep(0.22, 0.32, absRx) *
           (sleeveType === 'full' ? 1 : smoothstep(-0.42, -0.26, ry));
-        if (Math.abs(rawRightTheta) > 0.005) {
-          const theta = rawRightTheta * w;
+        const pRX = isBack ? -pivotRX : pivotRX;
+        const eRX = isBack ? -elbowRX : elbowRX;
+        if (Math.abs(rightThetaEff) > 0.005) {
+          const theta = rightThetaEff * w;
           const c = Math.cos(theta);
           const s = Math.sin(theta);
-          const dx = rx - pivotRX;
+          const dx = rx - pRX;
           const dy = ry - pivotY;
-          nx = pivotRX + dx * c - dy * s;
+          nx = pRX + dx * c - dy * s;
           ny = pivotY + dx * s + dy * c;
         }
         if (
           sleeveType === 'full' &&
-          (rx > 0.34 || ry < -0.36) &&
-          Math.abs(rawRightForeTheta) > 0.005
+          (absRx > 0.34 || ry < -0.36) &&
+          Math.abs(rightForeEff) > 0.005
         ) {
           const fw =
-            Math.max(smoothstep(0.34, 0.41, rx), smoothstep(-0.36, -0.48, ry)) *
+            Math.max(smoothstep(0.34, 0.41, absRx), smoothstep(-0.36, -0.48, ry)) *
             w;
-          const c1 = Math.cos(rawRightTheta * w);
-          const s1 = Math.sin(rawRightTheta * w);
-          const ex = pivotRX + (elbowRX - pivotRX) * c1 - (elbowY - pivotY) * s1;
-          const ey = pivotY + (elbowRX - pivotRX) * s1 + (elbowY - pivotY) * c1;
+          const c1 = Math.cos(rightThetaEff * w);
+          const s1 = Math.sin(rightThetaEff * w);
+          const ex = pRX + (eRX - pRX) * c1 - (elbowY - pivotY) * s1;
+          const ey = pivotY + (eRX - pRX) * s1 + (elbowY - pivotY) * c1;
 
-          const fTheta = rawRightForeTheta * fw;
+          const fTheta = rightForeEff * fw;
           const c2 = Math.cos(fTheta);
           const s2 = Math.sin(fTheta);
           const fdx = nx - ex;
@@ -320,15 +419,20 @@ export function deformGarmentMesh(
           nx = ex + fdx * c2 - fdy * s2;
           ny = ey + fdx * s2 + fdy * c2;
         }
-      } else if (ry < -0.15 && Math.abs(rx) < 0.26) {
-        // Subtle lower-torso sway toward hips
+        const armProgress = clamp((absRx - 0.22) / 0.24, 0, 1);
+        const zShift =
+          (sleeveType === 'full'
+            ? pose.rightElbowZ * (1 - armProgress * 0.5) + rightEndZ * (armProgress * 0.5)
+            : rightEndZ * armProgress) * 0.28;
+        nz = rz + (isBack ? -zShift : zShift) * w;
+      } else if (ry < -0.15 && absRx < 0.26) {
         const swayW = smoothstep(-0.15, -0.75, ry);
-        nx = rx + hipSway * 0.24 * swayW;
+        nx = rx + (isBack ? -hipSway : hipSway) * 0.24 * swayW;
       }
 
       arr[idx] = nx;
       arr[idx + 1] = ny;
-      arr[idx + 2] = rz;
+      arr[idx + 2] = nz;
     }
 
     posAttr.needsUpdate = true;
@@ -348,19 +452,20 @@ export function applyGarmentColor(
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
 
     for (const mat of mats) {
-      if (obj.userData.isContactShadow && mat instanceof THREE.MeshBasicMaterial) {
-        const garmentType = obj.userData.garmentType as GarmentType;
-        mat.map = getThreeGarmentTexture(garmentType, colorHex, forceRefresh);
-        mat.needsUpdate = true;
-        continue;
-      }
-
       if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
 
       if (obj.userData.isBuiltInCloth && obj.userData.garmentType) {
         const garmentType = obj.userData.garmentType as GarmentType;
         mat.map = getThreeGarmentTexture(garmentType, colorHex, forceRefresh);
         mat.color.setHex(0xffffff);
+        mat.needsUpdate = true;
+      } else if (obj.userData.isBuiltInBack && obj.userData.garmentType) {
+        const garmentType = obj.userData.garmentType as GarmentType;
+        mat.map = getThreeBackGarmentTexture(
+          garmentType,
+          colorHex,
+          forceRefresh
+        );
         mat.needsUpdate = true;
       } else if (isCustomGlb) {
         mat.color.copy(mainColor);

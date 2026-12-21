@@ -41,6 +41,11 @@ export interface TrackedPose {
   torsoHeight: number;
   rollAngle: number;
   yawAngle: number;
+  pitchAngle: number;
+  leftElbowZ: number;
+  rightElbowZ: number;
+  leftWristZ: number;
+  rightWristZ: number;
   leftArmAngle: number | null;
   rightArmAngle: number | null;
   confidence: number;
@@ -206,12 +211,12 @@ function computeNeckAnchor(
   rollAngle: number,
   chinPoint: Point2D | null
 ): { x: number; y: number } {
-  const lift = 0.085 * shoulderWidth;
+  const lift = 0.13 * shoulderWidth;
   const anchorX = shoulderCenter.x + Math.sin(rollAngle) * lift;
   let anchorY = shoulderCenter.y - Math.cos(rollAngle) * lift;
 
   if (chinPoint) {
-    anchorY = Math.max(anchorY, chinPoint.y + 0.04 * shoulderWidth);
+    anchorY = Math.max(anchorY, chinPoint.y + 0.02 * shoulderWidth);
   }
   return { x: anchorX, y: anchorY };
 }
@@ -285,6 +290,11 @@ export function lerpTrackedPose(
     torsoHeight: lerp(current.torsoHeight, target.torsoHeight, factor),
     rollAngle,
     yawAngle: lerp(current.yawAngle, target.yawAngle, factor),
+    pitchAngle: lerp(current.pitchAngle, target.pitchAngle, factor),
+    leftElbowZ: lerp(current.leftElbowZ, target.leftElbowZ, factor),
+    rightElbowZ: lerp(current.rightElbowZ, target.rightElbowZ, factor),
+    leftWristZ: lerp(current.leftWristZ, target.leftWristZ, factor),
+    rightWristZ: lerp(current.rightWristZ, target.rightWristZ, factor),
     leftArmAngle: lerpNullableNumber(current.leftArmAngle, target.leftArmAngle, factor),
     rightArmAngle: lerpNullableNumber(current.rightArmAngle, target.rightArmAngle, factor),
     confidence: lerp(current.confidence, target.confidence, factor),
@@ -335,7 +345,8 @@ export class PoseSmoother {
     videoW: number,
     videoH: number,
     stageW: number,
-    stageH: number
+    stageH: number,
+    worldLandmarks?: RawLandmark[]
   ): TrackedPose | null {
     if (!landmarks || landmarks.length < 25 || videoW <= 0 || videoH <= 0) {
       this.missedFrames += 1;
@@ -571,8 +582,62 @@ export class PoseSmoother {
     );
     const torsoHeight = Math.max(shoulderWidth * 1.15, rawTorsoHeight);
 
-    const zDiff = (lm11.z ?? 0) - (lm12.z ?? 0);
-    const yawAngle = clamp(zDiff * 1.4, -0.45, 0.45);
+    // True 3D torso orientation (yaw, pitch) & arm depth from worldLandmarks (with normalized fallback)
+    const wSrc = worldLandmarks && worldLandmarks.length >= 25 ? worldLandmarks : landmarks;
+    const w11 = wSrc[11];
+    const w12 = wSrc[12];
+    const wScreenL = leftIs11 ? w11 : w12;
+    const wScreenR = leftIs11 ? w12 : w11;
+
+    const dxWorld = Math.max(
+      worldLandmarks ? 0.08 : 0.04,
+      Math.hypot(
+        (wScreenR?.x ?? 0) - (wScreenL?.x ?? 0),
+        (wScreenR?.y ?? 0) - (wScreenL?.y ?? 0)
+      )
+    );
+    const dzWorld = (wScreenR?.z ?? 0) - (wScreenL?.z ?? 0);
+    const yawScale = worldLandmarks ? 1.05 : 1.15;
+    const yawAngle = clamp(Math.atan2(dzWorld * yawScale, dxWorld), -1.15, 1.15);
+
+    const w23 = wSrc[23];
+    const w24 = wSrc[24];
+    const wShoulderZ = ((w11?.z ?? 0) + (w12?.z ?? 0)) / 2;
+    const wHipZ = ((w23?.z ?? 0) + (w24?.z ?? 0)) / 2;
+    const wShoulderY = ((w11?.y ?? 0) + (w12?.y ?? 0)) / 2;
+    const wHipY = ((w23?.y ?? 0) + (w24?.y ?? 0)) / 2;
+    const wTorsoY = Math.max(worldLandmarks ? 0.15 : 0.08, Math.abs(wHipY - wShoulderY));
+    const pitchAngle =
+      w23 && w24 && (w23.visibility ?? 0) >= 0.4 && (w24.visibility ?? 0) >= 0.4
+        ? clamp(Math.atan2((wHipZ - wShoulderZ) * 0.65, wTorsoY), -0.35, 0.35)
+        : 0;
+
+    const shoulderSpan3D = Math.max(
+      worldLandmarks ? 0.15 : 0.08,
+      Math.hypot(
+        (wScreenR?.x ?? 0) - (wScreenL?.x ?? 0),
+        (wScreenR?.y ?? 0) - (wScreenL?.y ?? 0),
+        dzWorld
+      )
+    );
+    const wLeftElbow = wSrc[leftIs11 ? 13 : 14];
+    const wRightElbow = wSrc[leftIs11 ? 14 : 13];
+    const wLeftWrist = wSrc[leftIs11 ? 15 : 16];
+    const wRightWrist = wSrc[leftIs11 ? 16 : 15];
+
+    const leftElbowZ = wLeftElbow
+      ? clamp((wShoulderZ - (wLeftElbow.z ?? wShoulderZ)) / shoulderSpan3D, -1.2, 1.2)
+      : 0;
+    const rightElbowZ = wRightElbow
+      ? clamp((wShoulderZ - (wRightElbow.z ?? wShoulderZ)) / shoulderSpan3D, -1.2, 1.2)
+      : 0;
+    const leftWristZ = wLeftWrist
+      ? clamp((wShoulderZ - (wLeftWrist.z ?? wShoulderZ)) / shoulderSpan3D, -1.6, 1.6)
+      : 0;
+    const rightWristZ = wRightWrist
+      ? clamp((wShoulderZ - (wRightWrist.z ?? wShoulderZ)) / shoulderSpan3D, -1.6, 1.6)
+      : 0;
+
     const confidence = Math.min(1, (vis11 + vis12) / 2);
 
     const current: TrackedPose = {
@@ -606,6 +671,11 @@ export class PoseSmoother {
       torsoHeight,
       rollAngle,
       yawAngle,
+      pitchAngle,
+      leftElbowZ,
+      rightElbowZ,
+      leftWristZ,
+      rightWristZ,
       leftArmAngle,
       rightArmAngle,
       confidence,

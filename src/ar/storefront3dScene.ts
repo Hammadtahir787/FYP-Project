@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { GarmentType, Product } from '../types/product';
-import { getThreeGarmentTexture } from './garmentMeshes';
 import {
-  getPhotographicGarmentCanvas,
-  isGarmentPhotoLoaded,
+  getThreeBackGarmentTexture,
+  getThreeGarmentTexture,
+} from './garmentMeshes';
+import {
   preloadGarmentPhotos,
   subscribeGarmentPhotosLoaded,
 } from './garmentPhotoAssets';
@@ -32,7 +33,6 @@ interface GarmentRig {
   phaseOffset: number;
 }
 
-const backTextureCache = new Map<string, THREE.CanvasTexture>();
 const tagTextureCache = new Map<string, THREE.CanvasTexture>();
 const normalMapCache = new Map<GarmentType, THREE.Texture>();
 const textureLoader = new THREE.TextureLoader();
@@ -66,105 +66,6 @@ function getFloorShadowTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 256, 256);
   floorShadowTexture = new THREE.CanvasTexture(canvas);
   return floorShadowTexture;
-}
-
-function getBackGarmentTexture(
-  type: GarmentType,
-  colorHex: string,
-  forceRefresh = false
-): THREE.CanvasTexture {
-  const loadedFlag = isGarmentPhotoLoaded(type) ? '1' : '0';
-  const key = `${type}:${colorHex.toLowerCase()}:${loadedFlag}`;
-  const existing = backTextureCache.get(key);
-  if (existing && !forceRefresh) return existing;
-
-  const frontCanvas = getPhotographicGarmentCanvas(type, colorHex);
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-
-  // Mirror horizontally for back silhouette, then softly cover center chest details
-  ctx.save();
-  ctx.translate(size, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(frontCanvas, 0, 0, size, size);
-  ctx.restore();
-
-  // Sample clean upper-chest fabric patch from left chest and blend over neckline/placket/zipper
-  const patch = document.createElement('canvas');
-  patch.width = 64;
-  patch.height = 64;
-  const pctx = patch.getContext('2d')!;
-  pctx.drawImage(
-    frontCanvas,
-    frontCanvas.width * 0.31,
-    frontCanvas.height * 0.28,
-    frontCanvas.width * 0.14,
-    frontCanvas.height * 0.16,
-    0,
-    0,
-    64,
-    64
-  );
-
-  // Fill scooped front neck opening on back view with raised collar fabric
-  ctx.save();
-  ctx.beginPath();
-  ctx.ellipse(size * 0.5, size * 0.165, size * 0.135, size * 0.085, 0, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.drawImage(patch, size * 0.34, size * 0.07, size * 0.32, size * 0.2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
-  ctx.fillRect(size * 0.34, size * 0.07, size * 0.32, size * 0.2);
-  ctx.restore();
-
-  if (type === 'polo' || type === 'jacket' || type === 'hoodie') {
-    // Smooth center vertical placket/zipper/drawstrings on back view
-    const centerStrip = ctx.createLinearGradient(size * 0.41, 0, size * 0.59, 0);
-    centerStrip.addColorStop(0, 'rgba(0,0,0,0)');
-    centerStrip.addColorStop(0.25, 'rgba(0,0,0,1)');
-    centerStrip.addColorStop(0.75, 'rgba(0,0,0,1)');
-    centerStrip.addColorStop(1, 'rgba(0,0,0,0)');
-
-    const stripCanvas = document.createElement('canvas');
-    stripCanvas.width = size;
-    stripCanvas.height = size;
-    const sctx = stripCanvas.getContext('2d')!;
-    sctx.drawImage(patch, size * 0.41, size * 0.16, size * 0.18, size * 0.78);
-    sctx.globalCompositeOperation = 'destination-in';
-    sctx.fillStyle = centerStrip;
-    sctx.fillRect(size * 0.41, size * 0.16, size * 0.18, size * 0.78);
-
-    ctx.save();
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(stripCanvas, 0, 0);
-    ctx.restore();
-
-    // Subtle back collar/hood shading
-    ctx.save();
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = 'rgba(235, 238, 242, 1)';
-    ctx.fillRect(0, 0, size, size);
-    ctx.restore();
-  }
-
-  // Mask strictly to mirrored silhouette alpha (plus closed back collar top)
-  ctx.save();
-  ctx.globalCompositeOperation = 'destination-in';
-  ctx.translate(size, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(frontCanvas, 0, 0, size, size);
-  ctx.restore();
-
-  const tex = existing ?? new THREE.CanvasTexture(canvas);
-  tex.image = canvas;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  tex.needsUpdate = true;
-
-  backTextureCache.set(key, tex);
-  return tex;
 }
 
 function getHangTagTexture(product: Product, colorHex: string): THREE.CanvasTexture {
@@ -461,7 +362,7 @@ export class Storefront3DScene {
       garmentPivot.add(hanger);
 
       const frontMap = getThreeGarmentTexture(product.category, colorHex);
-      const backMap = getBackGarmentTexture(product.category, colorHex);
+      const backMap = getThreeBackGarmentTexture(product.category, colorHex);
       const normalMap = getNormalMap(product.category);
 
       const frontMat = new THREE.MeshStandardMaterial({
@@ -585,7 +486,7 @@ export class Storefront3DScene {
       );
       rig.frontMat.needsUpdate = true;
 
-      rig.backMat.map = getBackGarmentTexture(
+      rig.backMat.map = getThreeBackGarmentTexture(
         rig.product.category,
         rig.colorHex,
         true
@@ -634,7 +535,7 @@ export class Storefront3DScene {
         rig.colorHex = colorHex;
         rig.frontMat.map = getThreeGarmentTexture(rig.product.category, colorHex);
         rig.frontMat.needsUpdate = true;
-        rig.backMat.map = getBackGarmentTexture(rig.product.category, colorHex);
+        rig.backMat.map = getThreeBackGarmentTexture(rig.product.category, colorHex);
         rig.backMat.needsUpdate = true;
         rig.tagMat.map = getHangTagTexture(rig.product, colorHex);
         rig.tagMat.needsUpdate = true;
