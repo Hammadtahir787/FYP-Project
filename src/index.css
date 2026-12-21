@@ -1,1 +1,16 @@
 @import "tailwindcss";
+
+@keyframes vton-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-vton-marquee {
+  display: flex;
+  width: max-content;
+  animation: vton-marquee 24s linear infinite;
+}
