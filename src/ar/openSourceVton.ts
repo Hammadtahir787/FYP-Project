@@ -25,6 +25,8 @@ export interface VtonRequest {
   fit: string;
   colorName: string;
   colorHex: string;
+  imageUrl?: string;
+  preserveOriginalColor?: boolean;
   provider: VtonProviderId;
   hfToken?: string;
   onProgress?: (progress: VtonProgress) => void;
@@ -124,9 +126,16 @@ function preparePadded3x4DataUrl(personCanvas: HTMLCanvasElement): {
 
 function prepareGarmentCatalogDataUrl(
   garmentType: GarmentType,
-  colorHex: string
+  colorHex: string,
+  imageUrl?: string,
+  preserveOriginalColor = false
 ): string {
-  const src = getPhotographicGarmentCanvas(garmentType, colorHex);
+  const src = getPhotographicGarmentCanvas(
+    garmentType,
+    colorHex,
+    imageUrl,
+    preserveOriginalColor
+  );
   const out = document.createElement('canvas');
   out.width = 768;
   out.height = 1024;
@@ -241,7 +250,9 @@ export async function runOpenSourceVton(
   const padded = preparePadded3x4DataUrl(req.personCanvas);
   const garmentCatalogBase64 = prepareGarmentCatalogDataUrl(
     req.garmentType,
-    req.colorHex
+    req.colorHex,
+    req.imageUrl,
+    Boolean(req.preserveOriginalColor)
   );
   const editPrompt = buildEditPrompt(req);
   const garmentDescription = `${req.colorName} ${req.fabric} ${req.garmentName}, ${req.fit}, upper body clothing`;

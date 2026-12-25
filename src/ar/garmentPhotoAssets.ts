@@ -4,7 +4,9 @@ import { getGarmentTextureCanvas } from './garmentTexture';
 const TEXTURE_SIZE = 1024;
 const GARMENT_TYPES: GarmentType[] = ['tshirt', 'hoodie', 'polo', 'jacket'];
 
-const loadedImages = new Map<GarmentType, HTMLImageElement>();
+const loadedImagesBySrc = new Map<string, HTMLImageElement>();
+const loadingSrcSet = new Set<string>();
+const normalizedCustomCanvasCache = new Map<string, HTMLCanvasElement>();
 const tintedCanvasCache = new Map<string, HTMLCanvasElement>();
 const backCanvasCache = new Map<string, HTMLCanvasElement>();
 const listeners = new Set<() => void>();
@@ -20,22 +22,43 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   };
 }
 
+function notifyListeners(): void {
+  for (const cb of listeners) {
+    cb();
+  }
+}
+
+export function getBuiltInGarmentUrl(type: GarmentType): string {
+  return `/garments/${type}.png`;
+}
+
 export function preloadGarmentPhotos(): void {
   if (preloadStarted || typeof Image === 'undefined') return;
   preloadStarted = true;
 
   for (const type of GARMENT_TYPES) {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      loadedImages.set(type, img);
-      // Notify subscribers (AR scene / storefront previews) to swap in photorealistic texture
-      for (const cb of listeners) {
-        cb();
-      }
-    };
-    img.src = `/garments/${type}.png`;
+    ensureGarmentPhotoLoaded(getBuiltInGarmentUrl(type));
   }
+}
+
+export function ensureGarmentPhotoLoaded(src: string): void {
+  if (typeof Image === 'undefined' || !src) return;
+  if (loadedImagesBySrc.has(src) || loadingSrcSet.has(src)) return;
+
+  loadingSrcSet.add(src);
+  const img = new Image();
+  if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+    img.crossOrigin = 'anonymous';
+  }
+  img.onload = () => {
+    loadingSrcSet.delete(src);
+    loadedImagesBySrc.set(src, img);
+    notifyListeners();
+  };
+  img.onerror = () => {
+    loadingSrcSet.delete(src);
+  };
+  img.src = src;
 }
 
 export function subscribeGarmentPhotosLoaded(cb: () => void): () => void {
@@ -45,26 +68,242 @@ export function subscribeGarmentPhotosLoaded(cb: () => void): () => void {
   };
 }
 
-export function isGarmentPhotoLoaded(type: GarmentType): boolean {
-  return loadedImages.has(type);
+export function isGarmentPhotoLoaded(
+  type: GarmentType,
+  imageUrl?: string
+): boolean {
+  const src = imageUrl || getBuiltInGarmentUrl(type);
+  return loadedImagesBySrc.has(src);
+}
+
+export interface BoundaryCropInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/**
+ * Flood-fills uniform light/white studio backgrounds from image edges (preserving white prints inside the garment)
+ * and normalizes the extracted garment bounds into a 1024x1024 transparent canvas.
+ */
+export function normalizeExternalGarmentImage(
+  img: HTMLImageElement | HTMLCanvasElement,
+  removeBackground = true,
+  cropInsets?: BoundaryCropInsets
+): HTMLCanvasElement {
+  const maxWork = 512;
+  const rawW =
+    img instanceof HTMLImageElement ? img.naturalWidth || img.width : img.width;
+  const rawH =
+    img instanceof HTMLImageElement
+      ? img.naturalHeight || img.height
+      : img.height;
+
+  const topPct = Math.max(0, Math.min(0.4, cropInsets?.top ?? 0));
+  const bottomPct = Math.max(0, Math.min(0.4, cropInsets?.bottom ?? 0));
+  const leftPct = Math.max(0, Math.min(0.4, cropInsets?.left ?? 0));
+  const rightPct = Math.max(0, Math.min(0.4, cropInsets?.right ?? 0));
+
+  const cropX = Math.round(rawW * leftPct);
+  const cropY = Math.round(rawH * topPct);
+  const srcW = Math.max(1, Math.round(rawW * (1 - leftPct - rightPct)));
+  const srcH = Math.max(1, Math.round(rawH * (1 - topPct - bottomPct)));
+
+  const scale = Math.min(1, maxWork / Math.max(1, srcW, srcH));
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+
+  const work = document.createElement('canvas');
+  work.width = w;
+  work.height = h;
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  if (!wctx) return work;
+
+  wctx.drawImage(img, cropX, cropY, srcW, srcH, 0, 0, w, h);
+  const imgData = wctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // Check if the image already has meaningful transparency at corners
+  const cornerIdx = [
+    0,
+    (w - 1) * 4,
+    (h - 1) * w * 4,
+    ((h - 1) * w + (w - 1)) * 4,
+  ];
+  let transparentCorners = 0;
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  for (const idx of cornerIdx) {
+    if (data[idx + 3] < 40) {
+      transparentCorners += 1;
+    }
+    bgR += data[idx];
+    bgG += data[idx + 1];
+    bgB += data[idx + 2];
+  }
+  bgR /= 4;
+  bgG /= 4;
+  bgB /= 4;
+
+  const shouldRemoveBg =
+    removeBackground && transparentCorners < 2 && bgR + bgG + bgB > 540;
+
+  if (shouldRemoveBg) {
+    const visited = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+
+    const isBgLike = (pIdx: number): boolean => {
+      const o = pIdx * 4;
+      const a = data[o + 3];
+      if (a < 30) return true;
+      const r = data[o];
+      const g = data[o + 1];
+      const b = data[o + 2];
+      const dist = Math.hypot(r - bgR, g - bgG, b - bgB);
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxChan = Math.max(r, g, b);
+      const minChan = Math.min(r, g, b);
+      const sat = maxChan - minChan;
+      return (dist < 44 && sat < 36) || (luma > 232 && sat < 24);
+    };
+
+    const enqueue = (x: number, y: number) => {
+      if (x < 0 || x >= w || y < 0 || y >= h) return;
+      const id = y * w + x;
+      if (visited[id]) return;
+      if (isBgLike(id)) {
+        visited[id] = 1;
+        queue[tail++] = id;
+      }
+    };
+
+    for (let x = 0; x < w; x++) {
+      enqueue(x, 0);
+      enqueue(x, h - 1);
+    }
+    for (let y = 0; y < h; y++) {
+      enqueue(0, y);
+      enqueue(w - 1, y);
+    }
+
+    while (head < tail) {
+      const cur = queue[head++];
+      const cx = cur % w;
+      const cy = Math.floor(cur / w);
+      enqueue(cx + 1, cy);
+      enqueue(cx - 1, cy);
+      enqueue(cx, cy + 1);
+      enqueue(cx, cy - 1);
+    }
+
+    for (let i = 0; i < w * h; i++) {
+      if (visited[i]) {
+        data[i * 4 + 3] = 0;
+      } else {
+        // Soften 1px fringe pixels touching removed background
+        const x = i % w;
+        const y = Math.floor(i / w);
+        const touchesBg =
+          (x > 0 && visited[i - 1]) ||
+          (x < w - 1 && visited[i + 1]) ||
+          (y > 0 && visited[i - w]) ||
+          (y < h - 1 && visited[i + w]);
+        if (touchesBg) {
+          const o = i * 4;
+          const luma = 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
+          if (luma > 205) {
+            data[o + 3] = Math.round(data[o + 3] * 0.45);
+          }
+        }
+      }
+    }
+    wctx.putImageData(imgData, 0, 0);
+  }
+
+  // Find bounding box of opaque garment pixels
+  let minX = w;
+  let minY = h;
+  let maxX = 0;
+  let maxY = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 24) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  const out = document.createElement('canvas');
+  out.width = TEXTURE_SIZE;
+  out.height = TEXTURE_SIZE;
+  const octx = out.getContext('2d');
+  if (!octx) return out;
+
+  if (maxX <= minX || maxY <= minY) {
+    octx.drawImage(work, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+    return out;
+  }
+
+  const boxW = maxX - minX + 1;
+  const boxH = maxY - minY + 1;
+  const targetSpan = TEXTURE_SIZE * 0.86;
+  const fit = Math.min(targetSpan / boxW, targetSpan / boxH);
+  const drawW = boxW * fit;
+  const drawH = boxH * fit;
+  const dx = (TEXTURE_SIZE - drawW) / 2;
+  const dy = TEXTURE_SIZE * 0.08 + (targetSpan - drawH) * 0.35;
+
+  octx.drawImage(work, minX, minY, boxW, boxH, dx, dy, drawW, drawH);
+  return out;
+}
+
+function getNormalizedCustomBase(src: string, img: HTMLImageElement): HTMLCanvasElement {
+  const cached = normalizedCustomCanvasCache.get(src);
+  if (cached) return cached;
+  const normalized = normalizeExternalGarmentImage(img, true);
+  normalizedCustomCanvasCache.set(src, normalized);
+  return normalized;
 }
 
 export function getPhotographicGarmentCanvas(
   type: GarmentType,
-  colorHex: string
+  colorHex: string,
+  imageUrl?: string,
+  preserveOriginalColor = false
 ): HTMLCanvasElement {
   preloadGarmentPhotos();
 
-  const img = loadedImages.get(type);
+  const src = imageUrl || getBuiltInGarmentUrl(type);
+  ensureGarmentPhotoLoaded(src);
+
+  const img = loadedImagesBySrc.get(src);
   const loadedFlag = img ? '1' : '0';
-  const key = `${type}:${colorHex.toLowerCase()}:${loadedFlag}`;
+  const effectivePreserve =
+    preserveOriginalColor || colorHex.toLowerCase() === 'original';
+  const effectiveColorKey = effectivePreserve ? 'original' : colorHex.toLowerCase();
+  const key = `${type}:${src}:${effectiveColorKey}:${loadedFlag}`;
 
   const cached = tintedCanvasCache.get(key);
   if (cached) return cached;
 
   if (!img) {
-    return getGarmentTextureCanvas(type, colorHex);
+    // Fallback to procedural texture while loading
+    return getGarmentTextureCanvas(
+      type,
+      effectivePreserve ? '#334155' : colorHex
+    );
   }
+
+  const baseSource: HTMLCanvasElement | HTMLImageElement = imageUrl
+    ? getNormalizedCustomBase(src, img)
+    : img;
 
   const canvas = document.createElement('canvas');
   canvas.width = TEXTURE_SIZE;
@@ -72,13 +311,19 @@ export function getPhotographicGarmentCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
+  if (effectivePreserve) {
+    ctx.drawImage(baseSource, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+    tintedCanvasCache.set(key, canvas);
+    return canvas;
+  }
+
   const { r, g, b } = hexToRgb(colorHex);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
-  // 1. Draw base studio ghost-mannequin photo
-  ctx.drawImage(img, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+  // 1. Draw base garment image
+  ctx.drawImage(baseSource, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
 
-  // 2. Lift ultra-dark colors slightly before multiply so natural photographic folds stay rich
+  // 2. Lift ultra-dark colors slightly before multiply so natural folds stay rich
   const lift = luminance < 0.2 ? 22 : luminance < 0.35 ? 10 : 0;
   const tr = Math.min(255, r + lift);
   const tg = Math.min(255, g + lift);
@@ -90,17 +335,17 @@ export function getPhotographicGarmentCanvas(
   ctx.fillRect(0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
   ctx.restore();
 
-  // 3. Restore subtle photographic fabric sheen & fold highlights
+  // 3. Restore subtle fabric sheen & fold highlights
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
   ctx.globalAlpha = luminance < 0.25 ? 0.14 : luminance < 0.6 ? 0.18 : 0.24;
-  ctx.drawImage(img, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+  ctx.drawImage(baseSource, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
   ctx.restore();
 
-  // 4. Mask strictly to the original photographic garment alpha channel
+  // 4. Mask strictly to the garment alpha channel
   ctx.save();
   ctx.globalCompositeOperation = 'destination-in';
-  ctx.drawImage(img, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
+  ctx.drawImage(baseSource, 0, 0, TEXTURE_SIZE, TEXTURE_SIZE);
   ctx.restore();
 
   tintedCanvasCache.set(key, canvas);
@@ -109,11 +354,23 @@ export function getPhotographicGarmentCanvas(
 
 export function getBackGarmentCanvas(
   type: GarmentType,
-  colorHex: string
+  colorHex: string,
+  imageUrl?: string,
+  preserveOriginalColor = false
 ): HTMLCanvasElement {
-  const frontCanvas = getPhotographicGarmentCanvas(type, colorHex);
-  const loadedFlag = isGarmentPhotoLoaded(type) ? '1' : '0';
-  const key = `${type}:${colorHex.toLowerCase()}:${loadedFlag}`;
+  const frontCanvas = getPhotographicGarmentCanvas(
+    type,
+    colorHex,
+    imageUrl,
+    preserveOriginalColor
+  );
+  const src = imageUrl || getBuiltInGarmentUrl(type);
+  const loadedFlag = isGarmentPhotoLoaded(type, imageUrl) ? '1' : '0';
+  const effectiveColorKey =
+    preserveOriginalColor || colorHex.toLowerCase() === 'original'
+      ? 'original'
+      : colorHex.toLowerCase();
+  const key = `${type}:${src}:${effectiveColorKey}:${loadedFlag}`;
 
   const cached = backCanvasCache.get(key);
   if (cached) return cached;

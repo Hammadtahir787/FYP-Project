@@ -48,6 +48,8 @@ export class ThreeGarmentScene {
   private activeGroup: THREE.Group | null = null;
   private activeBuiltInType: GarmentType | null = null;
   private activeColorHex = '#18181B';
+  private activeImageUrl: string | undefined = undefined;
+  private activePreserveOriginalColor = false;
   private isCustomModel = false;
   private tintCustomModel = false;
   private bakedAiLayer: BakedAiGarmentLayer | null = null;
@@ -91,7 +93,14 @@ export class ThreeGarmentScene {
     preloadGarmentPhotos();
     this.unsubscribePhotos = subscribeGarmentPhotosLoaded(() => {
       if (this.activeGroup && !this.isCustomModel && !this.bakedAiLayer) {
-        applyGarmentColor(this.activeGroup, this.activeColorHex, false, true);
+        applyGarmentColor(
+          this.activeGroup,
+          this.activeColorHex,
+          false,
+          true,
+          this.activeImageUrl,
+          this.activePreserveOriginalColor
+        );
       }
     });
   }
@@ -205,7 +214,9 @@ export class ThreeGarmentScene {
   setBuiltInGarment(
     type: GarmentType,
     colorHex: string,
-    forceRefresh = false
+    forceRefresh = false,
+    imageUrl?: string,
+    preserveOriginalColor = false
   ): void {
     if (this.isCustomModel || this.bakedAiLayer) {
       return;
@@ -226,7 +237,16 @@ export class ThreeGarmentScene {
     }
 
     this.activeColorHex = colorHex;
-    applyGarmentColor(this.activeGroup, colorHex, false, forceRefresh);
+    this.activeImageUrl = imageUrl;
+    this.activePreserveOriginalColor = preserveOriginalColor;
+    applyGarmentColor(
+      this.activeGroup,
+      colorHex,
+      false,
+      forceRefresh,
+      imageUrl,
+      preserveOriginalColor
+    );
   }
 
   async loadCustomGlb(
@@ -284,7 +304,9 @@ export class ThreeGarmentScene {
   setColor(
     colorHex: string,
     tintCustomGlb?: boolean,
-    forceRefresh = false
+    forceRefresh = false,
+    imageUrl?: string,
+    preserveOriginalColor = false
   ): void {
     if (typeof tintCustomGlb === 'boolean') {
       this.tintCustomModel = tintCustomGlb;
@@ -293,11 +315,17 @@ export class ThreeGarmentScene {
     if (this.isCustomModel && !this.tintCustomModel) return;
 
     this.activeColorHex = colorHex;
+    if (typeof imageUrl !== 'undefined') {
+      this.activeImageUrl = imageUrl;
+    }
+    this.activePreserveOriginalColor = preserveOriginalColor;
     applyGarmentColor(
       this.activeGroup,
       colorHex,
       this.isCustomModel,
-      forceRefresh
+      forceRefresh,
+      this.activeImageUrl,
+      this.activePreserveOriginalColor
     );
   }
 

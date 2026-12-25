@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, DragEvent } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -24,6 +24,11 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import {
+  buildDroppedTryOnProduct,
+  processDataUrlBackground,
+  resolveDataTransferToDataUrl,
+} from '../ar/externalGarment';
 import { computeFitProfile } from '../ar/garmentFitting';
 import { preloadGarmentPhotos } from '../ar/garmentPhotoAssets';
 import {
@@ -71,6 +76,8 @@ interface TryOnStudioModalProps {
   onSelectProduct: (productId: string) => void;
   onSelectColor: (productId: string, color: ColorOption) => void;
   onSelectSize: (productId: string, size: string) => void;
+  onApplyDroppedGarment?: (product: Product) => void;
+  onOpenDropModal?: () => void;
   onClose: () => void;
 }
 
@@ -98,6 +105,8 @@ export function TryOnStudioModal({
   onSelectProduct,
   onSelectColor,
   onSelectSize,
+  onApplyDroppedGarment,
+  onOpenDropModal,
   onClose,
 }: TryOnStudioModalProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -167,6 +176,9 @@ export function TryOnStudioModal({
     createInitialTailorSnapshot
   );
   const [screenshotSaved, setScreenshotSaved] = useState(false);
+  const [sidebarDropBusy, setSidebarDropBusy] = useState(false);
+  const [sidebarDropErr, setSidebarDropErr] = useState<string | null>(null);
+  const [isSidebarDragOver, setIsSidebarDragOver] = useState(false);
 
   const tailorMachineRef = useRef<SmartTailorStateMachine>(
     new SmartTailorStateMachine()
@@ -225,7 +237,10 @@ export function TryOnStudioModal({
     fitProfileRef.current = fitProfile;
     threeSceneRef.current?.setBuiltInGarment(
       activeProduct.category,
-      activeColor.hex
+      activeColor.hex,
+      false,
+      activeProduct.imageUrl,
+      Boolean(activeProduct.preserveOriginalColor)
     );
   }, [activeProduct, activeColor, activeSize, fitProfile]);
 
@@ -235,8 +250,19 @@ export function TryOnStudioModal({
   }, [products, onSelectSize]);
 
   useEffect(() => {
-    threeSceneRef.current?.setColor(activeColor.hex, tintCustomGlb);
-  }, [activeColor.hex, tintCustomGlb]);
+    threeSceneRef.current?.setColor(
+      activeColor.hex,
+      tintCustomGlb,
+      false,
+      activeProduct.imageUrl,
+      Boolean(activeProduct.preserveOriginalColor)
+    );
+  }, [
+    activeColor.hex,
+    tintCustomGlb,
+    activeProduct.imageUrl,
+    activeProduct.preserveOriginalColor,
+  ]);
 
   useEffect(() => {
     viewModeRef.current = viewMode;
@@ -409,7 +435,10 @@ export function TryOnStudioModal({
     threeSceneRef.current = scene;
     scene.setBuiltInGarment(
       activeProductRef.current.category,
-      activeColorRef.current.hex
+      activeColorRef.current.hex,
+      false,
+      activeProductRef.current.imageUrl,
+      Boolean(activeProductRef.current.preserveOriginalColor)
     );
 
     const clothReplacer = new LiveClothReplacer();
@@ -541,6 +570,9 @@ export function TryOnStudioModal({
                   garmentType: activeProductRef.current.category,
                   sleeveType: activeProductRef.current.sleeve_type,
                   colorHex: activeColorRef.current.hex,
+                  imageUrl: activeProductRef.current.imageUrl,
+                  preserveOriginalColor:
+                    activeProductRef.current.preserveOriginalColor,
                   fitProfile: activeFitProfile,
                   scaleAdjust: sAdj,
                   yOffsetPx: yOff,
@@ -570,6 +602,9 @@ export function TryOnStudioModal({
                     garmentType: activeProductRef.current.category,
                     sleeveType: activeProductRef.current.sleeve_type,
                     colorHex: activeColorRef.current.hex,
+                    imageUrl: activeProductRef.current.imageUrl,
+                    preserveOriginalColor:
+                      activeProductRef.current.preserveOriginalColor,
                     fitProfile: activeFitProfile,
                     scaleAdjust: sAdj,
                     yOffsetPx: yOff,
@@ -743,6 +778,8 @@ export function TryOnStudioModal({
           fit: targetProduct.fit,
           colorName: targetColor.name,
           colorHex: targetColor.hex,
+          imageUrl: targetProduct.imageUrl,
+          preserveOriginalColor: targetProduct.preserveOriginalColor,
           provider: vtonProvider,
           hfToken,
           signal: controller.signal,
@@ -927,6 +964,38 @@ export function TryOnStudioModal({
       activeProduct.category,
       activeColor.hex
     );
+    threeSceneRef.current?.setBuiltInGarment(
+      activeProduct.category,
+      activeColor.hex,
+      false,
+      activeProduct.imageUrl,
+      Boolean(activeProduct.preserveOriginalColor)
+    );
+  };
+
+  const handleSidebarDropShirt = async (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsSidebarDragOver(false);
+    if (!onApplyDroppedGarment) return;
+    setSidebarDropBusy(true);
+    setSidebarDropErr(null);
+    try {
+      const rawUrl = await resolveDataTransferToDataUrl(event.dataTransfer);
+      const processedDataUrl = await processDataUrlBackground(rawUrl, true);
+      const droppedProd = buildDroppedTryOnProduct({
+        name: 'External Dropped Shirt',
+        category: activeProduct.category,
+        sleeveType: activeProduct.sleeve_type,
+        processedDataUrl,
+      });
+      onApplyDroppedGarment(droppedProd);
+    } catch (err) {
+      setSidebarDropErr(
+        err instanceof Error ? err.message : 'Could not load dropped shirt.'
+      );
+    } finally {
+      setSidebarDropBusy(false);
+    }
   };
 
   const handleCaptureScreenshot = () => {
@@ -1687,14 +1756,18 @@ export function TryOnStudioModal({
                         <GarmentPreview
                           type={item.category}
                           colorHex={itemColor.hex}
+                          imageUrl={item.imageUrl}
+                          preserveOriginalColor={item.preserveOriginalColor}
                           className="h-9 w-9 shrink-0"
                         />
                         <div className="min-w-0">
                           <div className="truncate text-xs font-semibold text-slate-900">
-                            {item.categoryLabel}
+                            {item.name}
                           </div>
                           <div className="truncate text-[11px] text-slate-500">
-                            PKR {item.price.toLocaleString()}
+                            {item.price > 0
+                              ? `PKR ${item.price.toLocaleString()}`
+                              : item.categoryLabel}
                           </div>
                         </div>
                       </button>
@@ -1716,6 +1789,7 @@ export function TryOnStudioModal({
                 <div className="mt-2 flex flex-wrap gap-2">
                   {activeProduct.colors.map((color) => {
                     const isSelected = color.hex === activeColor.hex;
+                    const isOriginal = color.hex.toLowerCase() === 'original';
                     return (
                       <button
                         key={color.name}
@@ -1730,7 +1804,14 @@ export function TryOnStudioModal({
                             ? 'scale-110 ring-2 ring-slate-900 ring-offset-2'
                             : 'hover:scale-105'
                         }`}
-                        style={{ backgroundColor: color.hex }}
+                        style={
+                          isOriginal
+                            ? {
+                                background:
+                                  'conic-gradient(#f43f5e, #f59e0b, #10b981, #3b82f6, #a855f7, #f43f5e)',
+                              }
+                            : { backgroundColor: color.hex }
+                        }
                       >
                         {isSelected && (
                           <Check
@@ -1748,6 +1829,50 @@ export function TryOnStudioModal({
                   })}
                 </div>
               </div>
+
+              {/* Drag & Drop External Shirt directly inside Studio */}
+              {onApplyDroppedGarment && (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsSidebarDragOver(true);
+                  }}
+                  onDragLeave={() => setIsSidebarDragOver(false)}
+                  onDrop={handleSidebarDropShirt}
+                  className={`rounded-xl border-2 border-dashed p-3 text-center transition ${
+                    isSidebarDragOver
+                      ? 'border-teal-600 bg-teal-50'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-left">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800">
+                        {sidebarDropBusy
+                          ? 'Importing shirt...'
+                          : 'Drag & Drop External Shirt'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Drop from another website or file
+                      </div>
+                    </div>
+                    {onOpenDropModal && (
+                      <button
+                        type="button"
+                        onClick={onOpenDropModal}
+                        className="shrink-0 cursor-pointer rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                      >
+                        Drop / URL
+                      </button>
+                    )}
+                  </div>
+                  {sidebarDropErr && (
+                    <p className="mt-1.5 text-left text-[11px] text-rose-600">
+                      {sidebarDropErr}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Collar & Fit Alignment */}
               <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
@@ -2059,7 +2184,13 @@ export function TryOnStudioModal({
                   </p>
                 )}
 
-                <div className="mt-2.5 grid grid-cols-4 gap-1.5">
+                <div
+                  className={`mt-2.5 grid gap-1.5 ${
+                    activeProduct.sizes.length >= 5
+                      ? 'grid-cols-5'
+                      : 'grid-cols-4'
+                  }`}
+                >
                   {activeProduct.sizes.map((size) => {
                     const isSelected = size === activeSize;
                     const isRecommended =

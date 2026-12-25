@@ -1,16 +1,47 @@
 @import "tailwindcss";
 
-@keyframes vton-marquee {
-  0% {
-    transform: translateX(0%);
+@layer base {
+  :root {
+    --font-display: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+    --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   }
-  100% {
-    transform: translateX(-50%);
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #0e0f12;
+    color: #f4f1ea;
   }
 }
 
-.animate-vton-marquee {
-  display: flex;
-  width: max-content;
-  animation: vton-marquee 24s linear infinite;
+.font-editorial {
+  font-family: var(--font-display);
+}
+
+/* Luxury subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #14161a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2f333c;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #c6b69b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

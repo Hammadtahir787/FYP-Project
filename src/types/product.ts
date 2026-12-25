@@ -24,4 +24,7 @@ export interface Product {
   sizes: string[];
   colors: ColorOption[];
   badge?: string;
+  imageUrl?: string;
+  preserveOriginalColor?: boolean;
+  isTemporaryDrop?: boolean;
 }

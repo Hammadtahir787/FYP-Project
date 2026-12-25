@@ -1,0 +1,387 @@
+import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import type { Plugin } from 'vite';
+import {
+  DEFAULT_CATALOG_SIZES,
+  PRODUCTS,
+  UPPER_BODY_CATEGORY_LABELS,
+} from '../src/data/products.ts';
+import type { GarmentType, Product, SleeveType } from '../src/types/product.ts';
+import { handleImageProxyPost } from './imageProxy.ts';
+
+const VALID_CATEGORIES = new Set<GarmentType>([
+  'tshirt',
+  'hoodie',
+  'polo',
+  'jacket',
+]);
+const VALID_SLEEVE_TYPES = new Set<SleeveType>(['half', 'full']);
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+function getDataFilePath(): string {
+  return path.resolve(process.cwd(), 'data', 'catalog.json');
+}
+
+function getUploadsDir(): string {
+  return path.resolve(process.cwd(), 'public', 'uploads');
+}
+
+function ensureCatalogSeeded(): Product[] {
+  const filePath = getDataFilePath();
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, JSON.stringify(PRODUCTS, null, 2), 'utf8');
+    return PRODUCTS.map((p) => ({ ...p }));
+  }
+
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as Product[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((item) => ({
+        ...item,
+        sizes:
+          Array.isArray(item.sizes) && item.sizes.length > 0
+            ? item.sizes
+            : [...DEFAULT_CATALOG_SIZES],
+      }));
+    }
+  } catch {
+    // Fall back to default products if catalog.json was corrupted
+  }
+  fs.writeFileSync(filePath, JSON.stringify(PRODUCTS, null, 2), 'utf8');
+  return PRODUCTS.map((p) => ({ ...p }));
+}
+
+function writeCatalog(items: Product[]): void {
+  const filePath = getDataFilePath();
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(filePath, JSON.stringify(items, null, 2), 'utf8');
+}
+
+function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    req.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_UPLOAD_BYTES) {
+        reject(new Error('Request payload exceeds 15 MB limit.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve((raw ? JSON.parse(raw) : {}) as T);
+      } catch {
+        reject(new Error('Invalid JSON request body.'));
+      }
+    });
+
+    req.on('error', (err) => reject(err));
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded) return;
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(payload));
+}
+
+function saveBase64Upload(slugBase: string, dataUrl: string): string {
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i.exec(
+    dataUrl.trim()
+  );
+  if (!match) {
+    throw new Error('Image must be a valid PNG, JPEG, or WebP data URL.');
+  }
+
+  const mime = match[1].toLowerCase();
+  const ext =
+    mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
+    throw new Error('Uploaded image size is invalid or exceeds 15 MB.');
+  }
+
+  const uploadsDir = getUploadsDir();
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  const safeSlug =
+    slugBase
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 40) || 'garment';
+  const filename = `${safeSlug}-${Date.now()}.${ext}`;
+  const fullPath = path.join(uploadsDir, filename);
+  fs.writeFileSync(fullPath, buf);
+  return `/uploads/${filename}`;
+}
+
+function deleteUploadIfOwned(imageUrl?: string): void {
+  if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+  const filename = path.basename(imageUrl);
+  const fullPath = path.join(getUploadsDir(), filename);
+  if (fs.existsSync(fullPath)) {
+    try {
+      fs.unlinkSync(fullPath);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+interface CatalogUpsertPayload {
+  name?: string;
+  category?: GarmentType;
+  sleeve_type?: SleeveType;
+  price?: number;
+  fabric?: string;
+  fit?: string;
+  description?: string;
+  sizes?: string[];
+  colors?: Array<{ name: string; hex: string }>;
+  badge?: string;
+  preserveOriginalColor?: boolean;
+  imageDataUrl?: string;
+  imageUrl?: string;
+}
+
+function sanitizeProductInput(
+  payload: CatalogUpsertPayload,
+  existing?: Product
+): Product {
+  const name = (payload.name ?? existing?.name ?? '').trim();
+  if (!name) {
+    throw new Error('Garment name is required.');
+  }
+
+  const category = payload.category ?? existing?.category ?? 'tshirt';
+  if (!VALID_CATEGORIES.has(category)) {
+    throw new Error(
+      'FYP-1 supports upper-body categories only: tshirt, hoodie, polo, jacket.'
+    );
+  }
+
+  const sleeveType =
+    payload.sleeve_type ??
+    existing?.sleeve_type ??
+    (category === 'tshirt' || category === 'polo' ? 'half' : 'full');
+  if (!VALID_SLEEVE_TYPES.has(sleeveType)) {
+    throw new Error('sleeve_type must be "half" or "full".');
+  }
+
+  const priceNum = Number(payload.price ?? existing?.price ?? 2990);
+  const price =
+    Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum) : 2990;
+
+  const sizes =
+    Array.isArray(payload.sizes) && payload.sizes.length > 0
+      ? payload.sizes.map((s) => String(s).trim().toUpperCase()).filter(Boolean)
+      : existing?.sizes ?? [...DEFAULT_CATALOG_SIZES];
+
+  let nextImageUrl = payload.imageUrl ?? existing?.imageUrl;
+  if (payload.imageDataUrl) {
+    const savedUrl = saveBase64Upload(name, payload.imageDataUrl);
+    if (existing?.imageUrl && existing.imageUrl !== savedUrl) {
+      deleteUploadIfOwned(existing.imageUrl);
+    }
+    nextImageUrl = savedUrl;
+  }
+
+  const preserveOriginalColor =
+    typeof payload.preserveOriginalColor === 'boolean'
+      ? payload.preserveOriginalColor
+      : existing?.preserveOriginalColor ?? Boolean(nextImageUrl);
+
+  const fallbackColors = preserveOriginalColor
+    ? [{ name: 'Original Print', hex: 'original' }]
+    : [{ name: 'Midnight Black', hex: '#18181B' }];
+
+  const colors =
+    Array.isArray(payload.colors) && payload.colors.length > 0
+      ? payload.colors
+      : existing?.colors ?? fallbackColors;
+
+  const id =
+    existing?.id ??
+    `${name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 36) || 'garment'}-${Date.now().toString(36)}`;
+
+  return {
+    id,
+    name,
+    category,
+    categoryLabel: UPPER_BODY_CATEGORY_LABELS[category],
+    sleeve_type: sleeveType,
+    price,
+    fabric: (payload.fabric ?? existing?.fabric ?? 'Cotton Blend').trim(),
+    fit: (payload.fit ?? existing?.fit ?? 'Regular Fit').trim(),
+    description: (
+      payload.description ??
+      existing?.description ??
+      `${name} calibrated for upper-body 3D AR virtual try-on.`
+    ).trim(),
+    sizes,
+    colors,
+    badge: payload.badge ?? existing?.badge ?? 'Custom',
+    imageUrl: nextImageUrl,
+    preserveOriginalColor,
+  };
+}
+
+function attachCatalogMiddleware(middlewares: {
+  use: (
+    path: string,
+    fn: (
+      req: IncomingMessage,
+      res: ServerResponse,
+      next: (err?: unknown) => void
+    ) => void
+  ) => void;
+}): void {
+  // 1. Admin passcode verification
+  middlewares.use('/api/admin/verify', (req, res, next) => {
+    if (req.method !== 'POST') {
+      next();
+      return;
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody<{ passcode?: string }>(req);
+        const expected = process.env.VTON_ADMIN_PASSCODE || 'admin123';
+        const valid = (body.passcode ?? '').trim() === expected;
+        sendJson(res, valid ? 200 : 401, {
+          ok: valid,
+          error: valid ? undefined : 'Incorrect admin passcode.',
+        });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Invalid request.',
+        });
+      }
+    })();
+  });
+
+  // 2. External image fetch proxy (delegates to hardened /api/image-proxy handler)
+  middlewares.use('/api/fetch-image', (req, res, next) => {
+    if (req.method !== 'POST') {
+      next();
+      return;
+    }
+    void handleImageProxyPost(req, res);
+  });
+
+  // 3. Catalog CRUD (/api/catalog & /api/catalog/:id)
+  middlewares.use('/api/catalog', (req, res, next) => {
+    const reqUrl = (req.url ?? '/').split('?')[0];
+    const idMatch = /^\/([^/]+)$/.exec(reqUrl);
+    const itemId = idMatch ? decodeURIComponent(idMatch[1]) : null;
+
+    if (req.method === 'GET' && !itemId) {
+      const items = ensureCatalogSeeded();
+      sendJson(res, 200, { ok: true, products: items });
+      return;
+    }
+
+    if (req.method === 'POST' && !itemId) {
+      void (async () => {
+        try {
+          const payload = await readJsonBody<CatalogUpsertPayload>(req);
+          const items = ensureCatalogSeeded();
+          const created = sanitizeProductInput(payload);
+          const updated = [created, ...items];
+          writeCatalog(updated);
+          sendJson(res, 201, { ok: true, product: created, products: updated });
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            error:
+              err instanceof Error ? err.message : 'Failed to create garment.',
+          });
+        }
+      })();
+      return;
+    }
+
+    if (req.method === 'PUT' && itemId) {
+      void (async () => {
+        try {
+          const payload = await readJsonBody<CatalogUpsertPayload>(req);
+          const items = ensureCatalogSeeded();
+          const idx = items.findIndex((p) => p.id === itemId);
+          if (idx === -1) {
+            sendJson(res, 404, { ok: false, error: 'Garment not found.' });
+            return;
+          }
+          const updatedItem = sanitizeProductInput(payload, items[idx]);
+          items[idx] = updatedItem;
+          writeCatalog(items);
+          sendJson(res, 200, {
+            ok: true,
+            product: updatedItem,
+            products: items,
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            error:
+              err instanceof Error ? err.message : 'Failed to update garment.',
+          });
+        }
+      })();
+      return;
+    }
+
+    if (req.method === 'DELETE' && itemId) {
+      const items = ensureCatalogSeeded();
+      const idx = items.findIndex((p) => p.id === itemId);
+      if (idx === -1) {
+        sendJson(res, 404, { ok: false, error: 'Garment not found.' });
+        return;
+      }
+      const [removed] = items.splice(idx, 1);
+      deleteUploadIfOwned(removed.imageUrl);
+      writeCatalog(items);
+      sendJson(res, 200, { ok: true, deletedId: itemId, products: items });
+      return;
+    }
+
+    next();
+  });
+}
+
+export function catalogApiPlugin(): Plugin {
+  return {
+    name: 'vton-catalog-api',
+    configureServer(server) {
+      ensureCatalogSeeded();
+      attachCatalogMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      ensureCatalogSeeded();
+      attachCatalogMiddleware(server.middlewares);
+    },
+  };
+}

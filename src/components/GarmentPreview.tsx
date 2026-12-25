@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ensureGarmentPhotoLoaded,
+  getBuiltInGarmentUrl,
   getPhotographicGarmentCanvas,
   isGarmentPhotoLoaded,
   preloadGarmentPhotos,
@@ -10,6 +12,8 @@ import type { GarmentType } from '../types/product';
 interface GarmentPreviewProps {
   type: GarmentType;
   colorHex: string;
+  imageUrl?: string;
+  preserveOriginalColor?: boolean;
   className?: string;
 }
 
@@ -26,28 +30,36 @@ function isLightColor(hex: string): boolean {
 export function GarmentPreview({
   type,
   colorHex,
+  imageUrl,
+  preserveOriginalColor = false,
   className = 'h-48 w-48',
 }: GarmentPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [, setLoadTick] = useState(0);
-  const photoReady = isGarmentPhotoLoaded(type);
+  const photoReady = isGarmentPhotoLoaded(type, imageUrl);
 
   useEffect(() => {
     preloadGarmentPhotos();
+    ensureGarmentPhotoLoaded(imageUrl || getBuiltInGarmentUrl(type));
     return subscribeGarmentPhotosLoaded(() => {
       setLoadTick((t) => t + 1);
     });
-  }, []);
+  }, [type, imageUrl]);
 
   useEffect(() => {
     if (!photoReady || !canvasRef.current) return;
-    const src = getPhotographicGarmentCanvas(type, colorHex);
+    const src = getPhotographicGarmentCanvas(
+      type,
+      colorHex,
+      imageUrl,
+      preserveOriginalColor
+    );
     const dst = canvasRef.current;
     const ctx = dst.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, dst.width, dst.height);
     ctx.drawImage(src, 0, 0, dst.width, dst.height);
-  }, [photoReady, type, colorHex]);
+  }, [photoReady, type, colorHex, imageUrl, preserveOriginalColor]);
 
   if (photoReady) {
     return (

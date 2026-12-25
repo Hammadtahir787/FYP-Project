@@ -38,10 +38,17 @@ function getGarmentNormalMap(type: GarmentType): THREE.Texture {
 export function getThreeGarmentTexture(
   type: GarmentType,
   colorHex: string,
-  forceRefresh = false
+  forceRefresh = false,
+  imageUrl?: string,
+  preserveOriginalColor = false
 ): THREE.CanvasTexture {
-  const canvas = getPhotographicGarmentCanvas(type, colorHex);
-  const key = `${type}:${colorHex.toLowerCase()}`;
+  const canvas = getPhotographicGarmentCanvas(
+    type,
+    colorHex,
+    imageUrl,
+    preserveOriginalColor
+  );
+  const key = `${type}:${imageUrl ?? ''}:${preserveOriginalColor ? 'orig' : colorHex.toLowerCase()}`;
   const cached = threeTextureCache.get(key);
   if (cached) {
     if (forceRefresh || cached.image !== canvas) {
@@ -63,10 +70,17 @@ export function getThreeGarmentTexture(
 export function getThreeBackGarmentTexture(
   type: GarmentType,
   colorHex: string,
-  forceRefresh = false
+  forceRefresh = false,
+  imageUrl?: string,
+  preserveOriginalColor = false
 ): THREE.CanvasTexture {
-  const canvas = getBackGarmentCanvas(type, colorHex);
-  const key = `${type}:${colorHex.toLowerCase()}`;
+  const canvas = getBackGarmentCanvas(
+    type,
+    colorHex,
+    imageUrl,
+    preserveOriginalColor
+  );
+  const key = `${type}:${imageUrl ?? ''}:${preserveOriginalColor ? 'orig' : colorHex.toLowerCase()}`;
   const cached = threeBackTextureCache.get(key);
   if (cached) {
     if (forceRefresh || cached.image !== canvas) {
@@ -443,9 +457,14 @@ export function applyGarmentColor(
   group: THREE.Object3D,
   colorHex: string,
   isCustomGlb = false,
-  forceRefresh = false
+  forceRefresh = false,
+  imageUrl?: string,
+  preserveOriginalColor = false
 ): void {
-  const mainColor = new THREE.Color(colorHex);
+  const mainColor =
+    colorHex.toLowerCase() === 'original'
+      ? new THREE.Color(0xffffff)
+      : new THREE.Color(colorHex);
 
   group.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -456,7 +475,13 @@ export function applyGarmentColor(
 
       if (obj.userData.isBuiltInCloth && obj.userData.garmentType) {
         const garmentType = obj.userData.garmentType as GarmentType;
-        mat.map = getThreeGarmentTexture(garmentType, colorHex, forceRefresh);
+        mat.map = getThreeGarmentTexture(
+          garmentType,
+          colorHex,
+          forceRefresh,
+          imageUrl,
+          preserveOriginalColor
+        );
         mat.color.setHex(0xffffff);
         mat.needsUpdate = true;
       } else if (obj.userData.isBuiltInBack && obj.userData.garmentType) {
@@ -464,7 +489,9 @@ export function applyGarmentColor(
         mat.map = getThreeBackGarmentTexture(
           garmentType,
           colorHex,
-          forceRefresh
+          forceRefresh,
+          imageUrl,
+          preserveOriginalColor
         );
         mat.needsUpdate = true;
       } else if (isCustomGlb) {

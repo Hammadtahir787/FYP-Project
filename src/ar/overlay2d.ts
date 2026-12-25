@@ -16,6 +16,8 @@ export interface Overlay2DOptions {
   garmentType: GarmentType;
   sleeveType: SleeveType;
   colorHex: string;
+  imageUrl?: string;
+  preserveOriginalColor?: boolean;
   fitProfile?: FitProfile;
   scaleAdjust: number;
   yOffsetPx: number;
@@ -32,6 +34,8 @@ function draw2DGarment(
     garmentType,
     sleeveType,
     colorHex,
+    imageUrl,
+    preserveOriginalColor,
     scaleAdjust,
     yOffsetPx,
     bakedAiLayer,
@@ -72,6 +76,8 @@ function draw2DGarment(
     garmentType,
     sleeveType,
     colorHex,
+    imageUrl,
+    preserveOriginalColor,
     fitProfile,
     scaleAdjust,
     yOffsetPx,

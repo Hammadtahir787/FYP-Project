@@ -1,4 +1,49 @@
-import type { Product } from '../types/product';
+import type { GarmentType, Product } from '../types/product.ts';
+
+export const DEFAULT_CATALOG_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+
+export const UPPER_BODY_CATEGORY_LABELS: Record<GarmentType, string> = {
+  tshirt: 'T-Shirt',
+  hoodie: 'Hoodie',
+  polo: 'Polo',
+  jacket: 'Jacket',
+};
+
+export interface UpperBodyDropdownOption {
+  id:
+    | 'tshirt'
+    | 'shirt'
+    | 'jacket'
+    | 'hoodie'
+    | 'sweatshirt'
+    | 'sweater'
+    | 'polo'
+    | 'other';
+  label: string;
+  baseCategory: GarmentType;
+  defaultSleeve: 'half' | 'full';
+}
+
+export const UPPER_BODY_DROPDOWN_OPTIONS: UpperBodyDropdownOption[] = [
+  { id: 'tshirt', label: 'T-Shirt', baseCategory: 'tshirt', defaultSleeve: 'half' },
+  { id: 'shirt', label: 'Shirt', baseCategory: 'polo', defaultSleeve: 'full' },
+  { id: 'jacket', label: 'Jacket', baseCategory: 'jacket', defaultSleeve: 'full' },
+  { id: 'hoodie', label: 'Hoodie', baseCategory: 'hoodie', defaultSleeve: 'full' },
+  {
+    id: 'sweatshirt',
+    label: 'Sweatshirt',
+    baseCategory: 'tshirt',
+    defaultSleeve: 'full',
+  },
+  { id: 'sweater', label: 'Sweater', baseCategory: 'tshirt', defaultSleeve: 'full' },
+  { id: 'polo', label: 'Polo Shirt', baseCategory: 'polo', defaultSleeve: 'half' },
+  {
+    id: 'other',
+    label: 'Other Upper-Body Clothing',
+    baseCategory: 'tshirt',
+    defaultSleeve: 'half',
+  },
+];
 
 export const PRODUCTS: Product[] = [
   {
@@ -12,7 +57,7 @@ export const PRODUCTS: Product[] = [
     fit: 'Regular Fit',
     description:
       'Everyday heavyweight tee with a structured ribbed neckline and clean drape calibrated for upper-body AR overlay.',
-    sizes: ['S', 'M', 'L', 'XL'],
+    sizes: [...DEFAULT_CATALOG_SIZES],
     badge: 'AR Ready',
     colors: [
       { name: 'Midnight Black', hex: '#18181B' },
@@ -33,7 +78,7 @@ export const PRODUCTS: Product[] = [
     fit: 'Relaxed Fit',
     description:
       'Structured double-lined hood, kangaroo pocket, and ribbed cuffs for cozy streetwear try-on.',
-    sizes: ['S', 'M', 'L', 'XL'],
+    sizes: [...DEFAULT_CATALOG_SIZES],
     badge: 'Popular',
     colors: [
       { name: 'Charcoal Slate', hex: '#334155' },
@@ -54,7 +99,7 @@ export const PRODUCTS: Product[] = [
     fit: 'Tailored Fit',
     description:
       'Smart-casual collared silhouette with a two-button placket and clean shoulder line.',
-    sizes: ['S', 'M', 'L', 'XL'],
+    sizes: [...DEFAULT_CATALOG_SIZES],
     badge: 'AR Ready',
     colors: [
       { name: 'Royal Navy', hex: '#1E3A8A' },
@@ -75,7 +120,7 @@ export const PRODUCTS: Product[] = [
     fit: 'Structured Fit',
     description:
       'Clean-cut bomber featuring ribbed stand collar, full front zipper, and angled welt pockets.',
-    sizes: ['S', 'M', 'L', 'XL'],
+    sizes: [...DEFAULT_CATALOG_SIZES],
     badge: 'New',
     colors: [
       { name: 'Jet Black', hex: '#111827' },

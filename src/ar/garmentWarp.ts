@@ -187,6 +187,8 @@ export interface ArticulatedGarmentDrawOptions {
   garmentType: GarmentType;
   sleeveType: SleeveType;
   colorHex: string;
+  imageUrl?: string;
+  preserveOriginalColor?: boolean;
   fitProfile: FitProfile;
   scaleAdjust: number;
   yOffsetPx: number;
@@ -198,7 +200,12 @@ export function drawArticulatedGarment2D(
   pose: TrackedPose,
   options: ArticulatedGarmentDrawOptions
 ): void {
-  const tex = getPhotographicGarmentCanvas(options.garmentType, options.colorHex);
+  const tex = getPhotographicGarmentCanvas(
+    options.garmentType,
+    options.colorHex,
+    options.imageUrl,
+    Boolean(options.preserveOriginalColor)
+  );
   const tw = tex.width;
   const th = tex.height;
   const uv = GARMENT_UV_TEMPLATES[options.garmentType];

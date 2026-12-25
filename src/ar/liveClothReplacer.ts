@@ -132,6 +132,8 @@ export interface LiveClothOptions {
   garmentType: GarmentType;
   sleeveType: SleeveType;
   colorHex: string;
+  imageUrl?: string;
+  preserveOriginalColor?: boolean;
   fitProfile?: FitProfile;
   scaleAdjust: number;
   yOffsetPx: number;
@@ -324,7 +326,12 @@ export class LiveClothReplacer {
               this.smoothedRefLuma * 0.88 + targetRef * 0.12;
           }
 
-          const rgb = hexToRgb(opts.colorHex);
+          const isOriginalColor =
+            Boolean(opts.preserveOriginalColor) ||
+            opts.colorHex.toLowerCase() === 'original';
+          const rgb = isOriginalColor
+            ? { r: 100, g: 116, b: 139 }
+            : hexToRgb(opts.colorHex);
           const targetLuma =
             (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
           const lift = targetLuma < 0.2 ? 20 : targetLuma < 0.35 ? 10 : 0;
@@ -501,6 +508,8 @@ export class LiveClothReplacer {
         garmentType: opts.garmentType,
         sleeveType: opts.sleeveType,
         colorHex: opts.colorHex,
+        imageUrl: opts.imageUrl,
+        preserveOriginalColor: opts.preserveOriginalColor,
         fitProfile,
         scaleAdjust: opts.scaleAdjust,
         yOffsetPx: opts.yOffsetPx * sy,
