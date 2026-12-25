@@ -520,10 +520,10 @@ export class PoseSmoother {
     const leftAnkle = leftIs11 ? mapped27 : mapped28;
     const rightAnkle = leftIs11 ? mapped28 : mapped27;
 
-    // Standing posture gate raw visibility & frame checks (strict >= 0.65)
-    const rawShouldersVisible = vis11 >= 0.65 && vis12 >= 0.65;
-    const rawHipsVisible = vis23 >= 0.65 && vis24 >= 0.65;
-    const rawKneesVisible = vis25 >= 0.65 && vis26 >= 0.65;
+    // Waist-level upper-body posture gate visibility & frame checks
+    const rawShouldersVisible = vis11 >= 0.55 && vis12 >= 0.55;
+    const rawHipsVisible = vis23 >= 0.45 && vis24 >= 0.45;
+    const rawKneesVisible = vis25 >= 0.55 && vis26 >= 0.55;
     const rawAnklesVisible =
       (vis27 >= 0.55 && Boolean(mapped27) && isLandmarkInFrame(lm27, mapped27!)) ||
       (vis28 >= 0.55 && Boolean(mapped28) && isLandmarkInFrame(lm28, mapped28!));
@@ -547,11 +547,7 @@ export class PoseSmoother {
         mapped23ForGate &&
         isLandmarkInFrame(lm23, mapped23ForGate) &&
         mapped24ForGate &&
-        isLandmarkInFrame(lm24, mapped24ForGate) &&
-        mapped25ForGate &&
-        isLandmarkInFrame(lm25, mapped25ForGate) &&
-        mapped26ForGate &&
-        isLandmarkInFrame(lm26, mapped26ForGate)
+        isLandmarkInFrame(lm24, mapped24ForGate)
     );
 
     const rawShoulderY = (mapped11.y + mapped12.y) / 2;

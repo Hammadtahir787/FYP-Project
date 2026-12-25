@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent } from 'react';
+import gsap from 'gsap';
 import {
   Camera,
   Crop,
@@ -45,6 +46,7 @@ export function DropGarmentModal({
   onApplyDroppedGarment,
   onClose,
 }: DropGarmentModalProps) {
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
   const [rawDataUrl, setRawDataUrl] = useState<string | null>(
     initialRawDataUrl
   );
@@ -72,6 +74,26 @@ export function DropGarmentModal({
   const selectedOption =
     UPPER_BODY_DROPDOWN_OPTIONS.find((opt) => opt.id === selectedTypeId) ??
     UPPER_BODY_DROPDOWN_OPTIONS[0];
+
+  useEffect(() => {
+    if (!modalCardRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const tween = gsap.fromTo(
+      modalCardRef.current,
+      { opacity: 0, y: 14, scale: 0.96 },
+      {
+        opacity: 1,
+        y: 0,
+        scale: 1,
+        duration: 0.28,
+        ease: 'power3.out',
+        clearProps: 'transform,opacity',
+      }
+    );
+    return () => {
+      tween.kill();
+    };
+  }, []);
 
   useEffect(() => {
     if (!rawDataUrl) {
@@ -234,7 +256,10 @@ export function DropGarmentModal({
       aria-label="Drag and Drop External Shirt"
       onPaste={handlePaste}
     >
-      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl">
+      <div
+        ref={modalCardRef}
+        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#14161b] text-[#C6B69B]">

@@ -1427,13 +1427,13 @@ export function TryOnStudioModal({
                 trackerStatus === 'ready' &&
                 !isStaticAiStage && (
                   <>
-                    {/* Stage 1: Standing Posture Gate HUD */}
+                    {/* Stage 1: Upper-Body & Waist Gate HUD */}
                     {tailorSnapshot.stage === 'POSTURE_CHECK' && (
                       <div className="pointer-events-none absolute inset-x-4 bottom-20 flex justify-center sm:inset-x-8">
                         <div className="w-full max-w-lg rounded-2xl border border-amber-400/50 bg-slate-950/88 p-4 text-center text-white shadow-2xl backdrop-blur-md">
                           <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
                             <AlertTriangle className="h-3.5 w-3.5" />
-                            Stage 1 · Standing Posture Check
+                            Stage 1 · Upper-Body &amp; Waist Check
                           </div>
                           <p className="mt-2 text-sm font-semibold text-white">
                             {tailorSnapshot.posture.prompt || POSTURE_PROMPT_MESSAGE}
@@ -1444,20 +1444,16 @@ export function TryOnStudioModal({
                                 label: 'Shoulders',
                                 ok: tailorSnapshot.posture.shouldersOk,
                               },
-                              { label: 'Hips', ok: tailorSnapshot.posture.hipsOk },
                               {
-                                label: 'Knees',
-                                ok: tailorSnapshot.posture.kneesOk,
+                                label: 'Waist',
+                                ok: tailorSnapshot.posture.waistOk,
                               },
                               {
                                 label: 'In Frame',
                                 ok: tailorSnapshot.posture.inFrameOk,
                               },
                               {
-                                label:
-                                  tailorSnapshot.posture.reason === 'sitting'
-                                    ? 'Standing (Sitting Detected)'
-                                    : 'Standing Upright',
+                                label: 'Upright Posture',
                                 ok: tailorSnapshot.posture.uprightOk,
                               },
                             ].map((item) => (
@@ -2179,7 +2175,7 @@ export function TryOnStudioModal({
                 ) : (
                   <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
                     {tailorSnapshot.stage === 'BODY_MEASUREMENT'
-                      ? `Scanning standing posture (${tailorSnapshot.scanSamples}/${tailorSnapshot.scanTargetSamples} frames)...`
+                      ? `Scanning upper-body & waist (${tailorSnapshot.scanSamples}/${tailorSnapshot.scanTargetSamples} frames)...`
                       : POSTURE_PROMPT_MESSAGE}
                   </p>
                 )}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import gsap from 'gsap';
 import {
@@ -95,6 +95,12 @@ export function Storefront3DStage({
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const railHudRef = useRef<HTMLDivElement | null>(null);
+  const railCardRef = useRef<HTMLDivElement | null>(null);
+  const bagDrawerRef = useRef<HTMLDivElement | null>(null);
+  const inspectorAsideRef = useRef<HTMLElement | null>(null);
+  const backdropParallaxRef = useRef<HTMLDivElement | null>(null);
+  const pointerParallaxRef = useRef({ x: 0, y: 0 });
+  const railPanRef = useRef(0);
   const sceneRef = useRef<Storefront3DScene | null>(null);
   const transitionAnimRef = useRef<{ mix: number }>({ mix: 0 });
   const isTransitioningRef = useRef(false);
@@ -113,7 +119,19 @@ export function Storefront3DStage({
   const [isGlobalDragOver, setIsGlobalDragOver] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
   const [webglFallback, setWebglFallback] = useState(false);
-  const [bgParallax, setBgParallax] = useState({ x: 0, y: 0 });
+
+  const applyBackdropTransform = useCallback(() => {
+    const el = backdropParallaxRef.current;
+    if (!el) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      el.style.transform = 'translate3d(0px, 0px, 0)';
+      return;
+    }
+    const clampedPanX = Math.max(-28, Math.min(28, railPanRef.current * 5.2));
+    const totalX = pointerParallaxRef.current.x + clampedPanX;
+    const totalY = pointerParallaxRef.current.y;
+    el.style.transform = `translate3d(${totalX.toFixed(1)}px, ${totalY.toFixed(1)}px, 0)`;
+  }, []);
 
   const sortedProducts = useMemo(() => {
     if (sortBy === 'featured') return products;
@@ -164,6 +182,10 @@ export function Storefront3DStage({
         onHoverIndex: (idx) => {
           setHoveredIndex(idx);
         },
+        onRailPan: (scrollX) => {
+          railPanRef.current = scrollX;
+          applyBackdropTransform();
+        },
       });
       sceneRef.current = scene;
       return () => {
@@ -186,6 +208,71 @@ export function Storefront3DStage({
 
   useEffect(() => {
     sceneRef.current?.setMode(mode);
+  }, [mode]);
+
+  // Smooth GSAP crossfade/lift on floating rail card whenever active garment changes
+  useEffect(() => {
+    if (viewLayout !== 'rail' || mode !== 'rail' || railCardDismissed) return;
+    if (!railCardRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    const tween = gsap.fromTo(
+      railCardRef.current,
+      { opacity: 0.42, y: 10, scale: 0.985 },
+      {
+        opacity: 1,
+        y: 0,
+        scale: 1,
+        duration: 0.36,
+        ease: 'power2.out',
+        clearProps: 'transform,opacity',
+      }
+    );
+    return () => {
+      tween.kill();
+    };
+  }, [activeProduct?.id, viewLayout, mode, railCardDismissed]);
+
+  // Smooth GSAP entrance for Slide-Over Bag Drawer
+  useEffect(() => {
+    if (!showBagDrawer || !bagDrawerRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    const tween = gsap.fromTo(
+      bagDrawerRef.current,
+      { x: 40, opacity: 0 },
+      {
+        x: 0,
+        opacity: 1,
+        duration: 0.32,
+        ease: 'power3.out',
+        clearProps: 'transform,opacity',
+      }
+    );
+    return () => {
+      tween.kill();
+    };
+  }, [showBagDrawer]);
+
+  // Smooth GSAP entrance for 3D Piece Inspector sidebar
+  useEffect(() => {
+    if (mode !== 'inspector' || !inspectorAsideRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    const tween = gsap.fromTo(
+      inspectorAsideRef.current,
+      { x: 24, opacity: 0 },
+      {
+        x: 0,
+        opacity: 1,
+        duration: 0.36,
+        ease: 'power3.out',
+        clearProps: 'transform,opacity',
+      }
+    );
+    return () => {
+      tween.kill();
+    };
   }, [mode]);
 
   // Animate Catalog Grid entrance whenever viewLayout switches to 'grid'
@@ -406,35 +493,55 @@ export function Storefront3DStage({
         ) {
           return;
         }
-        const px = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * -14;
-        const py = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * -10;
-        setBgParallax({ x: px, y: py });
+        const px = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * -18;
+        const py = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * -12;
+        pointerParallaxRef.current = { x: px, y: py };
+        applyBackdropTransform();
       }}
       className="relative flex h-screen w-full flex-col overflow-hidden bg-[#0e0f12] text-[#f4f1ea] select-none"
     >
-      {/* Architectural Showroom Backdrop (for 3D Rail & ambient continuity) */}
+      {/* Living Architectural Showroom Backdrop (Ken Burns + 60fps Parallax + Light Sweeps) */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 overflow-hidden"
       >
-        <img
-          src="/showroom-rail-bg.jpg"
-          alt=""
-          style={{
-            transform: `translate3d(${bgParallax.x}px, ${bgParallax.y}px, 0) scale(1.06)`,
-            transition: 'transform 280ms ease-out',
-          }}
-          className={`h-full w-full object-cover object-center transition-opacity duration-700 ${
-            viewLayout === 'rail' ? 'opacity-55' : 'opacity-20 blur-[2px]'
-          }`}
-        />
-        {/* Luxury Charcoal Vignette & Warm Alcove Studio Glow */}
-        <div className="absolute inset-0 bg-gradient-to-b from-[#0e0f12]/80 via-[#0e0f12]/35 to-[#0e0f12]/92" />
         <div
-          className="absolute inset-x-0 top-14 mx-auto h-52 max-w-4xl rounded-full blur-3xl"
+          ref={backdropParallaxRef}
+          className="h-full w-full transition-transform duration-200 ease-out"
+        >
+          <img
+            src="/showroom-rail-bg.jpg"
+            alt=""
+            className={`h-full w-full object-cover object-center transition-opacity duration-700 ${
+              viewLayout === 'rail'
+                ? 'animate-showroom-ken-burns opacity-60'
+                : 'scale-105 opacity-20 blur-[2px]'
+            }`}
+          />
+        </div>
+
+        {/* Luxury Charcoal Vignette */}
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0e0f12]/80 via-[#0e0f12]/35 to-[#0e0f12]/92" />
+
+        {/* Living Warm Alcove Studio Glow */}
+        <div
+          className={`animate-alcove-drift absolute inset-x-0 top-12 mx-auto h-56 max-w-4xl rounded-full blur-3xl transition-opacity duration-700 ${
+            viewLayout === 'rail' ? 'opacity-100' : 'opacity-40'
+          }`}
           style={{
             background:
-              'radial-gradient(ellipse at center, rgba(232, 192, 136, 0.14), transparent 72%)',
+              'radial-gradient(ellipse at center, rgba(232, 192, 136, 0.16), transparent 72%)',
+          }}
+        />
+
+        {/* Subtle Moving Volumetric Architectural Spotlight Sweep */}
+        <div
+          className={`animate-spotlight-sweep absolute -top-24 left-1/4 h-[135%] w-72 rounded-full blur-3xl transition-opacity duration-700 ${
+            viewLayout === 'rail' ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{
+            background:
+              'linear-gradient(180deg, rgba(244, 241, 234, 0.14) 0%, rgba(198, 182, 155, 0.08) 48%, transparent 100%)',
           }}
         />
       </div>
@@ -594,7 +701,10 @@ export function Storefront3DStage({
       {/* Luxury Slide-Over Shopping Bag Drawer */}
       {showBagDrawer && (
         <div className="fixed inset-0 z-40 flex justify-end bg-black/55 backdrop-blur-xs">
-          <div className="flex h-full w-full max-w-sm flex-col border-l border-[#2a2d36] bg-[#14161b] text-[#f4f1ea] shadow-2xl">
+          <div
+            ref={bagDrawerRef}
+            className="flex h-full w-full max-w-sm flex-col border-l border-[#2a2d36] bg-[#14161b] text-[#f4f1ea] shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-[#252831] px-5 py-4">
               <div className="flex items-center gap-2">
                 <ShoppingBag className="h-4 w-4 text-[#c6b69b]" />
@@ -789,7 +899,10 @@ export function Storefront3DStage({
             {/* Bottom-center Editorial Selected Garment Pedestal Card */}
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center px-3 text-center">
               {!railCardDismissed ? (
-                <div className="pointer-events-auto relative flex w-full max-w-lg flex-col items-center rounded-2xl border border-[#2d3039] bg-[#14161b]/85 px-5 py-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:px-6">
+                <div
+                  ref={railCardRef}
+                  className="pointer-events-auto relative flex w-full max-w-lg flex-col items-center rounded-2xl border border-[#2d3039] bg-[#14161b]/85 px-5 py-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:px-6"
+                >
                   <button
                     type="button"
                     onClick={() => setRailCardDismissed(true)}
@@ -902,7 +1015,10 @@ export function Storefront3DStage({
               </button>
             </div>
 
-            <aside className="absolute right-3 bottom-3 left-3 z-10 mx-auto max-w-sm rounded-2xl border border-[#2d3039] bg-[#14161b]/92 p-5 text-[#f4f1ea] shadow-2xl backdrop-blur-xl sm:top-1/2 sm:right-7 sm:bottom-auto sm:left-auto sm:w-90 sm:-translate-y-1/2">
+            <aside
+              ref={inspectorAsideRef}
+              className="absolute right-3 bottom-3 left-3 z-10 mx-auto max-w-sm rounded-2xl border border-[#2d3039] bg-[#14161b]/92 p-5 text-[#f4f1ea] shadow-2xl backdrop-blur-xl sm:top-1/2 sm:right-7 sm:bottom-auto sm:left-auto sm:w-90 sm:-translate-y-1/2"
+            >
               <div className="flex items-center justify-between font-mono text-[10px] font-semibold tracking-[0.18em] text-[#c6b69b] uppercase">
                 <span>
                   {activeProduct.categoryLabel} ·{' '}

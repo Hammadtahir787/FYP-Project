@@ -11,7 +11,7 @@ import {
 export type TailorStage = 'POSTURE_CHECK' | 'BODY_MEASUREMENT' | 'TRY_ON';
 
 export const POSTURE_PROMPT_MESSAGE =
-  'Please stand straight in full camera view to take your measurements.';
+  'Please face the camera with shoulders and waist clearly visible.';
 
 export const SCAN_TARGET_DURATION_MS = 3000;
 export const SCAN_TARGET_FRAMES = 30;
@@ -19,15 +19,12 @@ export const CONFIRMATION_HOLD_MS = 1800;
 
 export interface PostureEvaluation {
   passed: boolean;
-  reason: 'no_pose' | 'out_of_frame' | 'low_visibility' | 'sitting' | 'ok';
+  reason: 'no_pose' | 'out_of_frame' | 'low_visibility' | 'leaning' | 'ok';
   shouldersOk: boolean;
-  hipsOk: boolean;
-  kneesOk: boolean;
+  waistOk: boolean;
   inFrameOk: boolean;
   uprightOk: boolean;
   torsoLenPx: number;
-  thighLenPx: number;
-  thighTorsoRatio: number;
   prompt: string;
 }
 
@@ -62,39 +59,31 @@ export function evaluateStandingPosture(
       passed: false,
       reason: 'no_pose',
       shouldersOk: false,
-      hipsOk: false,
-      kneesOk: false,
+      waistOk: false,
       inFrameOk: false,
       uprightOk: false,
       torsoLenPx: 0,
-      thighLenPx: 0,
-      thighTorsoRatio: 0,
       prompt: POSTURE_PROMPT_MESSAGE,
     };
   }
 
   const shouldersOk = pose.rawShouldersVisible;
-  const hipsOk = pose.rawHipsVisible;
-  const kneesOk = pose.rawKneesVisible;
+  const waistOk = pose.rawHipsVisible;
   const inFrameOk = pose.rawInFrame;
   const torsoLenPx = pose.rawTorsoLenPx;
-  const thighLenPx = pose.rawThighLenPx;
-  const thighTorsoRatio =
-    torsoLenPx > 0 ? thighLenPx / torsoLenPx : 0;
-  const uprightOk = torsoLenPx > 0 && thighTorsoRatio >= 0.7;
+  const minTorsoForWaist = Math.max(24, pose.rawShoulderWidthPx * 0.55);
+  const uprightOk =
+    torsoLenPx >= minTorsoForWaist && Math.abs(Math.sin(pose.rollAngle)) < 0.42;
 
-  if (!shouldersOk || !hipsOk || !kneesOk) {
+  if (!shouldersOk || !waistOk) {
     return {
       passed: false,
       reason: 'low_visibility',
       shouldersOk,
-      hipsOk,
-      kneesOk,
+      waistOk,
       inFrameOk,
       uprightOk,
       torsoLenPx,
-      thighLenPx,
-      thighTorsoRatio,
       prompt: POSTURE_PROMPT_MESSAGE,
     };
   }
@@ -104,30 +93,24 @@ export function evaluateStandingPosture(
       passed: false,
       reason: 'out_of_frame',
       shouldersOk,
-      hipsOk,
-      kneesOk,
+      waistOk,
       inFrameOk,
       uprightOk,
       torsoLenPx,
-      thighLenPx,
-      thighTorsoRatio,
-      prompt: POSTURE_PROMPT_MESSAGE,
+      prompt: 'Keep your shoulders and waist inside the camera frame.',
     };
   }
 
   if (!uprightOk) {
     return {
       passed: false,
-      reason: 'sitting',
+      reason: 'leaning',
       shouldersOk,
-      hipsOk,
-      kneesOk,
+      waistOk,
       inFrameOk,
       uprightOk,
       torsoLenPx,
-      thighLenPx,
-      thighTorsoRatio,
-      prompt: POSTURE_PROMPT_MESSAGE,
+      prompt: 'Please keep your upper body upright facing the camera.',
     };
   }
 
@@ -135,14 +118,11 @@ export function evaluateStandingPosture(
     passed: true,
     reason: 'ok',
     shouldersOk,
-    hipsOk,
-    kneesOk,
+    waistOk,
     inFrameOk,
     uprightOk,
     torsoLenPx,
-    thighLenPx,
-    thighTorsoRatio,
-    prompt: 'Standing posture verified.',
+    prompt: 'Upper-body & waist alignment verified.',
   };
 }
 

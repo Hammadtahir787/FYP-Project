@@ -43,9 +43,27 @@ const normalMapCache = new Map<GarmentType, THREE.Texture>();
 const textureLoader = new THREE.TextureLoader();
 
 let floorShadowTexture: THREE.CanvasTexture | null = null;
+let dustParticleTexture: THREE.CanvasTexture | null = null;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function getDustParticleTexture(): THREE.CanvasTexture {
+  if (dustParticleTexture) return dustParticleTexture;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255, 248, 232, 1)');
+  grad.addColorStop(0.35, 'rgba(220, 200, 165, 0.55)');
+  grad.addColorStop(1, 'rgba(198, 182, 155, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  dustParticleTexture = new THREE.CanvasTexture(canvas);
+  dustParticleTexture.colorSpace = THREE.SRGBColorSpace;
+  return dustParticleTexture;
 }
 
 function getNormalMap(type: GarmentType): THREE.Texture {
@@ -232,6 +250,7 @@ export interface StorefrontSceneCallbacks {
   onSelectIndex?: (index: number) => void;
   onInspectIndex?: (index: number) => void;
   onHoverIndex?: (index: number | null) => void;
+  onRailPan?: (scrollX: number) => void;
 }
 
 export class Storefront3DScene {
@@ -241,6 +260,13 @@ export class Storefront3DScene {
   private camera: THREE.PerspectiveCamera;
   private railGroup: THREE.Group;
   private railBarMesh: THREE.Mesh;
+  private windowKeyLight: THREE.DirectionalLight;
+  private warmAlcoveRimLight: THREE.DirectionalLight;
+  private dustPoints: THREE.Points | null = null;
+  private dustSeeds = new Float32Array(0);
+  private dustCount = 64;
+  private cameraSwoopOffset = 0;
+  private cameraSwoopVel = 0;
 
   private rigs: GarmentRig[] = [];
   private sharedFrontGeom: THREE.PlaneGeometry;
@@ -319,13 +345,16 @@ export class Storefront3DScene {
 
     // Luxury showroom 3-point lighting matching the warm alcove & left daylight window
     const hemi = new THREE.HemisphereLight(0xf4f1ea, 0x16181e, 1.25);
-    const windowKey = new THREE.DirectionalLight(0xfbf9f4, 1.35);
-    windowKey.position.set(-3.8, 3.2, 4.4);
-    const warmAlcoveRim = new THREE.DirectionalLight(0xffd699, 0.95);
-    warmAlcoveRim.position.set(0.4, 3.1, -2.4);
+    this.windowKeyLight = new THREE.DirectionalLight(0xfbf9f4, 1.35);
+    this.windowKeyLight.position.set(-3.8, 3.2, 4.4);
+    this.warmAlcoveRimLight = new THREE.DirectionalLight(0xffd699, 0.95);
+    this.warmAlcoveRimLight.position.set(0.4, 3.1, -2.4);
     const sideFill = new THREE.DirectionalLight(0xcbd5e1, 0.45);
     sideFill.position.set(3.2, 1.0, 2.8);
-    this.scene.add(hemi, windowKey, warmAlcoveRim, sideFill);
+    this.scene.add(hemi, this.windowKeyLight, this.warmAlcoveRimLight, sideFill);
+
+    // Subtle 3D floating champagne dust motes for atmospheric showroom depth
+    this.initAmbientDust();
 
     // Shared geometries
     this.sharedFrontGeom = createSculptedGarmentGeometry(false);
@@ -382,6 +411,49 @@ export class Storefront3DScene {
     this.attachEvents();
     this.lastTimeMs = performance.now();
     this.animate();
+  }
+
+  private initAmbientDust(): void {
+    const positions = new Float32Array(this.dustCount * 3);
+    const colors = new Float32Array(this.dustCount * 3);
+    this.dustSeeds = new Float32Array(this.dustCount * 2);
+
+    const champagne = new THREE.Color(0xc6b69b);
+    const warmWhite = new THREE.Color(0xf4f1ea);
+
+    for (let i = 0; i < this.dustCount; i++) {
+      const i3 = i * 3;
+      positions[i3] = (Math.random() - 0.5) * 11;
+      positions[i3 + 1] = (Math.random() - 0.5) * 4.2;
+      positions[i3 + 2] = -1.8 + Math.random() * 4.2;
+
+      const mixTone = champagne.clone().lerp(warmWhite, Math.random());
+      colors[i3] = mixTone.r;
+      colors[i3 + 1] = mixTone.g;
+      colors[i3 + 2] = mixTone.b;
+
+      this.dustSeeds[i * 2] = Math.random() * Math.PI * 2;
+      this.dustSeeds[i * 2 + 1] = 0.03 + Math.random() * 0.055;
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const mat = new THREE.PointsMaterial({
+      map: getDustParticleTexture(),
+      size: 0.06,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: this.reducedMotion ? 0 : 0.24,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexColors: true,
+    });
+
+    this.dustPoints = new THREE.Points(geom, mat);
+    this.dustPoints.visible = !this.reducedMotion;
+    this.scene.add(this.dustPoints);
   }
 
   private buildGarments(
@@ -651,6 +723,9 @@ export class Storefront3DScene {
         nextRig.swingVelocityZ += dir * 0.22;
         nextRig.tagVelocityZ += dir * 0.26;
       }
+      if (!this.reducedMotion) {
+        this.cameraSwoopVel = clamp(this.cameraSwoopVel + 0.62, -0.5, 0.9);
+      }
     }
   }
 
@@ -882,26 +957,74 @@ export class Storefront3DScene {
     const isNarrow = this.width < 820;
     const gridMix = this.gridTransitionMix;
 
+    // Gentle spring camera depth swoop on active garment switch + subtle lighting breath
+    if (!this.reducedMotion) {
+      const swoopForce =
+        -this.cameraSwoopOffset * 20 - this.cameraSwoopVel * 7.2;
+      this.cameraSwoopVel += swoopForce * dt;
+      this.cameraSwoopOffset = clamp(
+        this.cameraSwoopOffset + this.cameraSwoopVel * dt,
+        -0.08,
+        0.22
+      );
+      this.warmAlcoveRimLight.intensity = 0.95 + Math.sin(t * 0.72) * 0.16;
+      this.windowKeyLight.intensity = 1.35 + Math.cos(t * 0.54) * 0.09;
+    } else {
+      this.cameraSwoopOffset = 0;
+      this.cameraSwoopVel = 0;
+    }
+
     // Smooth camera position across Rail, Inspector, and Grid transition
     const parallaxFactor = this.reducedMotion ? 0 : 1 - this.focusMix;
+    const idleCamY = this.reducedMotion
+      ? 0
+      : Math.sin(t * 0.55) * 0.018 * parallaxFactor;
+    const idleCamX = this.reducedMotion
+      ? 0
+      : Math.cos(t * 0.38) * 0.024 * parallaxFactor;
     const targetCamZ =
-      (4.5 * (1 - this.focusMix) + (isNarrow ? 3.5 : 2.95) * this.focusMix) +
+      4.5 * (1 - this.focusMix) +
+      (isNarrow ? 3.5 : 2.95) * this.focusMix +
+      this.cameraSwoopOffset * (1 - this.focusMix) +
       gridMix * 1.1;
     const targetCamY =
-      (0.08 + this.pointerNormY * 0.035 * parallaxFactor) *
+      (0.08 + this.pointerNormY * 0.035 * parallaxFactor + idleCamY) *
         (1 - this.focusMix) +
       0.02 * this.focusMix +
       gridMix * 0.25;
-    const targetCamX = this.pointerNormX * 0.09 * parallaxFactor;
+    const targetCamX = this.pointerNormX * 0.09 * parallaxFactor + idleCamX;
     this.camera.position.set(targetCamX, targetCamY, targetCamZ);
     this.camera.lookAt(0, -0.04, 0);
 
-    // Inertial rail offset
+    // Inertial rail offset & counter-parallax emission
     const targetScrollX =
       -this.activeIndex * this.railSpacing + this.railOffsetDelta;
     this.railScrollX +=
       (targetScrollX - this.railScrollX) *
       (1 - Math.exp(-(this.reducedMotion ? 25 : 10.5) * dt));
+    this.callbacks.onRailPan?.(this.railScrollX);
+
+    // Update 3D floating champagne dust motes
+    if (this.dustPoints && !this.reducedMotion) {
+      const posAttr = this.dustPoints.geometry.getAttribute(
+        'position'
+      ) as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      for (let i = 0; i < this.dustCount; i++) {
+        const i3 = i * 3;
+        const phase = this.dustSeeds[i * 2];
+        const speed = this.dustSeeds[i * 2 + 1];
+        arr[i3] += Math.sin(t * 0.55 + phase) * 0.028 * dt;
+        arr[i3 + 1] += speed * dt;
+        if (arr[i3 + 1] > 2.2) {
+          arr[i3 + 1] = -2.2;
+        }
+      }
+      posAttr.needsUpdate = true;
+      const dustMat = this.dustPoints.material as THREE.PointsMaterial;
+      dustMat.opacity = clamp((1 - gridMix * 1.15) * 0.24, 0, 0.24);
+      this.dustPoints.visible = dustMat.opacity > 0.01;
+    }
 
     // Rail bar rises gently in inspector or during Rail -> Catalog transition
     this.railGroup.position.y = this.focusMix * 0.14 + gridMix * 0.72;
@@ -1055,6 +1178,10 @@ export class Storefront3DScene {
     this.collarMat.dispose();
     this.railBarMesh.geometry.dispose();
     (this.railBarMesh.material as THREE.Material).dispose();
+    if (this.dustPoints) {
+      this.dustPoints.geometry.dispose();
+      (this.dustPoints.material as THREE.Material).dispose();
+    }
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {
