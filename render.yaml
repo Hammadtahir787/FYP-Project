@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: vton-atelier
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: VTON_ADMIN_PASSCODE
+        value: admin123

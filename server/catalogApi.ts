@@ -260,6 +260,36 @@ function attachCatalogMiddleware(middlewares: {
     ) => void
   ) => void;
 }): void {
+  // 0. Serve uploaded custom garment images from public/uploads in both dev and preview
+  middlewares.use('/uploads', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    const reqPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
+    const fileName = path.basename(reqPath);
+    if (!fileName || fileName === '.' || fileName === '..' || `/${fileName}` !== reqPath) {
+      next();
+      return;
+    }
+    const fullPath = path.join(getUploadsDir(), fileName);
+    if (!fs.existsSync(fullPath)) {
+      next();
+      return;
+    }
+    const ext = path.extname(fileName).toLowerCase();
+    const mime =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+          ? 'image/webp'
+          : 'image/jpeg';
+    res.statusCode = 200;
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.end(fs.readFileSync(fullPath));
+  });
+
   // 1. Admin passcode verification
   middlewares.use('/api/admin/verify', (req, res, next) => {
     if (req.method !== 'POST') {
