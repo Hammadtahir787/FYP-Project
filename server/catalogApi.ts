@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import type { Plugin } from 'vite';
 import {
@@ -18,13 +19,42 @@ const VALID_CATEGORIES = new Set<GarmentType>([
 ]);
 const VALID_SLEEVE_TYPES = new Set<SleeveType>(['half', 'full']);
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
 function getDataFilePath(): string {
+  if (IS_VERCEL) {
+    return path.join(os.tmpdir(), 'vton-data', 'catalog.json');
+  }
   return path.resolve(process.cwd(), 'data', 'catalog.json');
 }
 
 function getUploadsDir(): string {
+  if (IS_VERCEL) {
+    return path.join(os.tmpdir(), 'vton-data', 'uploads');
+  }
   return path.resolve(process.cwd(), 'public', 'uploads');
+}
+
+function readBundledSeedProducts(): Product[] {
+  try {
+    const bundledPath = path.resolve(process.cwd(), 'data', 'catalog.json');
+    if (fs.existsSync(bundledPath)) {
+      const raw = fs.readFileSync(bundledPath, 'utf8');
+      const parsed = JSON.parse(raw) as Product[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((item) => ({
+          ...item,
+          sizes:
+            Array.isArray(item.sizes) && item.sizes.length > 0
+              ? item.sizes
+              : [...DEFAULT_CATALOG_SIZES],
+        }));
+      }
+    }
+  } catch {
+    // Fall back to static PRODUCTS
+  }
+  return PRODUCTS.map((p) => ({ ...p }));
 }
 
 function ensureCatalogSeeded(): Product[] {
@@ -35,8 +65,9 @@ function ensureCatalogSeeded(): Product[] {
   }
 
   if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, JSON.stringify(PRODUCTS, null, 2), 'utf8');
-    return PRODUCTS.map((p) => ({ ...p }));
+    const seed = IS_VERCEL ? readBundledSeedProducts() : PRODUCTS.map((p) => ({ ...p }));
+    fs.writeFileSync(filePath, JSON.stringify(seed, null, 2), 'utf8');
+    return seed;
   }
 
   try {
@@ -54,8 +85,9 @@ function ensureCatalogSeeded(): Product[] {
   } catch {
     // Fall back to default products if catalog.json was corrupted
   }
-  fs.writeFileSync(filePath, JSON.stringify(PRODUCTS, null, 2), 'utf8');
-  return PRODUCTS.map((p) => ({ ...p }));
+  const fallback = PRODUCTS.map((p) => ({ ...p }));
+  fs.writeFileSync(filePath, JSON.stringify(fallback, null, 2), 'utf8');
+  return fallback;
 }
 
 function writeCatalog(items: Product[]): void {
@@ -68,6 +100,20 @@ function writeCatalog(items: Product[]): void {
 }
 
 function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+  const preParsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (preParsed !== undefined) {
+    if (typeof preParsed === 'string') {
+      try {
+        return Promise.resolve((preParsed ? JSON.parse(preParsed) : {}) as T);
+      } catch {
+        return Promise.reject(new Error('Invalid JSON request body.'));
+      }
+    }
+    if (typeof preParsed === 'object' && preParsed !== null) {
+      return Promise.resolve(preParsed as T);
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -250,6 +296,150 @@ function sanitizeProductInput(
   };
 }
 
+export function handleUploadAssetRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawFilePath?: string
+): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return false;
+  }
+  const cleanUrl = (rawFilePath ?? req.url ?? '/').split('?')[0];
+  const reqPath = decodeURIComponent(cleanUrl);
+  const fileName = path.basename(reqPath);
+  if (
+    !fileName ||
+    fileName === '.' ||
+    fileName === '..' ||
+    (reqPath !== fileName && reqPath !== `/${fileName}`)
+  ) {
+    return false;
+  }
+  const fullPath = path.join(getUploadsDir(), fileName);
+  const fallbackBundled = path.resolve(
+    process.cwd(),
+    'public',
+    'uploads',
+    fileName
+  );
+  const resolvedPath = fs.existsSync(fullPath)
+    ? fullPath
+    : fs.existsSync(fallbackBundled)
+      ? fallbackBundled
+      : null;
+
+  if (!resolvedPath) {
+    return false;
+  }
+  const ext = path.extname(fileName).toLowerCase();
+  const mime =
+    ext === '.png'
+      ? 'image/png'
+      : ext === '.webp'
+        ? 'image/webp'
+        : 'image/jpeg';
+  res.statusCode = 200;
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.end(fs.readFileSync(resolvedPath));
+  return true;
+}
+
+export async function handleAdminVerifyRequest(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+    return;
+  }
+  try {
+    const body = await readJsonBody<{ passcode?: string }>(req);
+    const expected = process.env.VTON_ADMIN_PASSCODE || 'admin123';
+    const valid = (body.passcode ?? '').trim() === expected;
+    sendJson(res, valid ? 200 : 401, {
+      ok: valid,
+      error: valid ? undefined : 'Incorrect admin passcode.',
+    });
+  } catch (err) {
+    sendJson(res, 400, {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Invalid request.',
+    });
+  }
+}
+
+export async function handleCatalogRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  itemId: string | null
+): Promise<boolean> {
+  if (req.method === 'GET' && !itemId) {
+    const items = ensureCatalogSeeded();
+    sendJson(res, 200, { ok: true, products: items });
+    return true;
+  }
+
+  if (req.method === 'POST' && !itemId) {
+    try {
+      const payload = await readJsonBody<CatalogUpsertPayload>(req);
+      const items = ensureCatalogSeeded();
+      const created = sanitizeProductInput(payload);
+      const updated = [created, ...items];
+      writeCatalog(updated);
+      sendJson(res, 201, { ok: true, product: created, products: updated });
+    } catch (err) {
+      sendJson(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to create garment.',
+      });
+    }
+    return true;
+  }
+
+  if (req.method === 'PUT' && itemId) {
+    try {
+      const payload = await readJsonBody<CatalogUpsertPayload>(req);
+      const items = ensureCatalogSeeded();
+      const idx = items.findIndex((p) => p.id === itemId);
+      if (idx === -1) {
+        sendJson(res, 404, { ok: false, error: 'Garment not found.' });
+        return true;
+      }
+      const updatedItem = sanitizeProductInput(payload, items[idx]);
+      items[idx] = updatedItem;
+      writeCatalog(items);
+      sendJson(res, 200, {
+        ok: true,
+        product: updatedItem,
+        products: items,
+      });
+    } catch (err) {
+      sendJson(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to update garment.',
+      });
+    }
+    return true;
+  }
+
+  if (req.method === 'DELETE' && itemId) {
+    const items = ensureCatalogSeeded();
+    const idx = items.findIndex((p) => p.id === itemId);
+    if (idx === -1) {
+      sendJson(res, 404, { ok: false, error: 'Garment not found.' });
+      return true;
+    }
+    const [removed] = items.splice(idx, 1);
+    deleteUploadIfOwned(removed.imageUrl);
+    writeCatalog(items);
+    sendJson(res, 200, { ok: true, deletedId: itemId, products: items });
+    return true;
+  }
+
+  return false;
+}
+
 function attachCatalogMiddleware(middlewares: {
   use: (
     path: string,
@@ -262,32 +452,9 @@ function attachCatalogMiddleware(middlewares: {
 }): void {
   // 0. Serve uploaded custom garment images from public/uploads in both dev and preview
   middlewares.use('/uploads', (req, res, next) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (!handleUploadAssetRequest(req, res)) {
       next();
-      return;
     }
-    const reqPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
-    const fileName = path.basename(reqPath);
-    if (!fileName || fileName === '.' || fileName === '..' || `/${fileName}` !== reqPath) {
-      next();
-      return;
-    }
-    const fullPath = path.join(getUploadsDir(), fileName);
-    if (!fs.existsSync(fullPath)) {
-      next();
-      return;
-    }
-    const ext = path.extname(fileName).toLowerCase();
-    const mime =
-      ext === '.png'
-        ? 'image/png'
-        : ext === '.webp'
-          ? 'image/webp'
-          : 'image/jpeg';
-    res.statusCode = 200;
-    res.setHeader('Content-Type', mime);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.end(fs.readFileSync(fullPath));
   });
 
   // 1. Admin passcode verification
@@ -296,22 +463,7 @@ function attachCatalogMiddleware(middlewares: {
       next();
       return;
     }
-    void (async () => {
-      try {
-        const body = await readJsonBody<{ passcode?: string }>(req);
-        const expected = process.env.VTON_ADMIN_PASSCODE || 'admin123';
-        const valid = (body.passcode ?? '').trim() === expected;
-        sendJson(res, valid ? 200 : 401, {
-          ok: valid,
-          error: valid ? undefined : 'Incorrect admin passcode.',
-        });
-      } catch (err) {
-        sendJson(res, 400, {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Invalid request.',
-        });
-      }
-    })();
+    void handleAdminVerifyRequest(req, res);
   });
 
   // 2. External image fetch proxy (delegates to hardened /api/image-proxy handler)
@@ -329,76 +481,9 @@ function attachCatalogMiddleware(middlewares: {
     const idMatch = /^\/([^/]+)$/.exec(reqUrl);
     const itemId = idMatch ? decodeURIComponent(idMatch[1]) : null;
 
-    if (req.method === 'GET' && !itemId) {
-      const items = ensureCatalogSeeded();
-      sendJson(res, 200, { ok: true, products: items });
-      return;
-    }
-
-    if (req.method === 'POST' && !itemId) {
-      void (async () => {
-        try {
-          const payload = await readJsonBody<CatalogUpsertPayload>(req);
-          const items = ensureCatalogSeeded();
-          const created = sanitizeProductInput(payload);
-          const updated = [created, ...items];
-          writeCatalog(updated);
-          sendJson(res, 201, { ok: true, product: created, products: updated });
-        } catch (err) {
-          sendJson(res, 400, {
-            ok: false,
-            error:
-              err instanceof Error ? err.message : 'Failed to create garment.',
-          });
-        }
-      })();
-      return;
-    }
-
-    if (req.method === 'PUT' && itemId) {
-      void (async () => {
-        try {
-          const payload = await readJsonBody<CatalogUpsertPayload>(req);
-          const items = ensureCatalogSeeded();
-          const idx = items.findIndex((p) => p.id === itemId);
-          if (idx === -1) {
-            sendJson(res, 404, { ok: false, error: 'Garment not found.' });
-            return;
-          }
-          const updatedItem = sanitizeProductInput(payload, items[idx]);
-          items[idx] = updatedItem;
-          writeCatalog(items);
-          sendJson(res, 200, {
-            ok: true,
-            product: updatedItem,
-            products: items,
-          });
-        } catch (err) {
-          sendJson(res, 400, {
-            ok: false,
-            error:
-              err instanceof Error ? err.message : 'Failed to update garment.',
-          });
-        }
-      })();
-      return;
-    }
-
-    if (req.method === 'DELETE' && itemId) {
-      const items = ensureCatalogSeeded();
-      const idx = items.findIndex((p) => p.id === itemId);
-      if (idx === -1) {
-        sendJson(res, 404, { ok: false, error: 'Garment not found.' });
-        return;
-      }
-      const [removed] = items.splice(idx, 1);
-      deleteUploadIfOwned(removed.imageUrl);
-      writeCatalog(items);
-      sendJson(res, 200, { ok: true, deletedId: itemId, products: items });
-      return;
-    }
-
-    next();
+    void handleCatalogRequest(req, res, itemId).then((handled) => {
+      if (!handled) next();
+    });
   });
 }
 

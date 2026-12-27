@@ -5,6 +5,7 @@ import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import sharp, { type Metadata } from 'sharp';
@@ -111,6 +112,9 @@ let activeFetches = 0;
 const fetchWaiters: Array<() => void> = [];
 
 function getCacheDir(): string {
+  if (process.env.VERCEL || process.env.VERCEL_ENV) {
+    return path.join(os.tmpdir(), 'vton-image-cache');
+  }
   return path.resolve(process.cwd(), 'data', 'image-cache');
 }
 
@@ -1337,6 +1341,24 @@ export async function proxyAndProcessImageUrl(
 function readJsonRequestBody(
   req: IncomingMessage
 ): Promise<{ url?: string }> {
+  const preParsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (preParsed !== undefined) {
+    if (typeof preParsed === 'string') {
+      try {
+        return Promise.resolve(
+          (preParsed ? JSON.parse(preParsed) : {}) as { url?: string }
+        );
+      } catch {
+        return Promise.reject(
+          new ImageProxyError('INVALID_URL', 'Invalid JSON request body.', 400)
+        );
+      }
+    }
+    if (typeof preParsed === 'object' && preParsed !== null) {
+      return Promise.resolve(preParsed as { url?: string });
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -1417,6 +1439,34 @@ export async function handleImageProxyPost(
   }
 }
 
+export function handleImageCacheGet(
+  res: ServerResponse,
+  cacheKey: string
+): void {
+  if (!/^[a-f0-9]{64}$/.test(cacheKey)) {
+    sendProxyJson(res, 404, {
+      ok: false,
+      code: 'IMAGE_NOT_FOUND',
+      error: 'Invalid cache key.',
+    });
+    return;
+  }
+  const hit = readCachedImage(cacheKey);
+  if (!hit) {
+    sendProxyJson(res, 404, {
+      ok: false,
+      code: 'IMAGE_NOT_FOUND',
+      error: 'Cached image expired or was not found.',
+    });
+    return;
+  }
+  res.statusCode = 200;
+  res.setHeader('Content-Type', hit.meta.mimeType);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.end(hit.buffer);
+}
+
 function attachImageProxyMiddleware(middlewares: {
   use: (
     path: string,
@@ -1433,20 +1483,7 @@ function attachImageProxyMiddleware(middlewares: {
     // GET /api/image-proxy/cache/:key
     const cacheMatch = /^\/cache\/([a-f0-9]{64})$/.exec(reqUrl);
     if (req.method === 'GET' && cacheMatch) {
-      const hit = readCachedImage(cacheMatch[1]);
-      if (!hit) {
-        sendProxyJson(res, 404, {
-          ok: false,
-          code: 'IMAGE_NOT_FOUND',
-          error: 'Cached image expired or was not found.',
-        });
-        return;
-      }
-      res.statusCode = 200;
-      res.setHeader('Content-Type', hit.meta.mimeType);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.end(hit.buffer);
+      handleImageCacheGet(res, cacheMatch[1]);
       return;
     }
 

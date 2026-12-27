@@ -279,6 +279,7 @@ export class Storefront3DScene {
   private collarMat: THREE.MeshStandardMaterial;
 
   private width = 1280;
+  private height = 720;
   private mode: StorefrontViewMode = 'rail';
   private activeIndex = 0;
   private hoveredIndex: number | null = null;
@@ -760,6 +761,7 @@ export class Storefront3DScene {
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
     this.width = w;
+    this.height = h;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -955,6 +957,9 @@ export class Storefront3DScene {
     this.focusMix += (targetMix - this.focusMix) * (1 - Math.exp(-smoothRate * dt));
 
     const isNarrow = this.width < 820;
+    const aspect = this.width / Math.max(1, this.height);
+    const portraitBoost =
+      aspect < 1.0 ? clamp((1.0 - aspect) * 3.1, 0, 1.55) : 0;
     const gridMix = this.gridTransitionMix;
 
     // Gentle spring camera depth swoop on active garment switch + subtle lighting breath
@@ -974,7 +979,7 @@ export class Storefront3DScene {
       this.cameraSwoopVel = 0;
     }
 
-    // Smooth camera position across Rail, Inspector, and Grid transition
+    // Smooth camera position across Rail, Inspector, and Grid transition (adapts cleanly for portrait phones)
     const parallaxFactor = this.reducedMotion ? 0 : 1 - this.focusMix;
     const idleCamY = this.reducedMotion
       ? 0
@@ -983,8 +988,8 @@ export class Storefront3DScene {
       ? 0
       : Math.cos(t * 0.38) * 0.024 * parallaxFactor;
     const targetCamZ =
-      4.5 * (1 - this.focusMix) +
-      (isNarrow ? 3.5 : 2.95) * this.focusMix +
+      (4.5 + portraitBoost) * (1 - this.focusMix) +
+      (isNarrow ? 3.55 + portraitBoost * 0.65 : 2.95) * this.focusMix +
       this.cameraSwoopOffset * (1 - this.focusMix) +
       gridMix * 1.1;
     const targetCamY =
@@ -994,7 +999,10 @@ export class Storefront3DScene {
       gridMix * 0.25;
     const targetCamX = this.pointerNormX * 0.09 * parallaxFactor + idleCamX;
     this.camera.position.set(targetCamX, targetCamY, targetCamZ);
-    this.camera.lookAt(0, -0.04, 0);
+    const lookAtY = isNarrow
+      ? -0.23 - 0.1 * this.focusMix
+      : -0.04;
+    this.camera.lookAt(0, lookAtY, 0);
 
     // Inertial rail offset & counter-parallax emission
     const targetScrollX =

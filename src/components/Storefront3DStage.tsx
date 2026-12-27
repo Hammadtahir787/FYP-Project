@@ -13,7 +13,6 @@ import {
   Search,
   ShoppingBag,
   Sparkles,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -109,9 +108,11 @@ export function Storefront3DStage({
   const [activeIndex, setActiveIndex] = useState(0);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [railCardDismissed, setRailCardDismissed] = useState(false);
+  const [inspectorCardDismissed, setInspectorCardDismissed] = useState(false);
   const [prevRailProductId, setPrevRailProductId] = useState<string | null>(
     null
   );
+  const [prevMode, setPrevMode] = useState<StorefrontViewMode>('rail');
   const [sortBy, setSortBy] = useState<CatalogSortOption>('featured');
   const [showSearch, setShowSearch] = useState(false);
   const [justAddedKey, setJustAddedKey] = useState<string | null>(null);
@@ -162,6 +163,15 @@ export function Storefront3DStage({
     setPrevRailProductId(currentRailProductId);
     if (railCardDismissed) {
       setRailCardDismissed(false);
+    }
+    if (inspectorCardDismissed) {
+      setInspectorCardDismissed(false);
+    }
+  }
+  if (mode !== prevMode) {
+    setPrevMode(mode);
+    if (inspectorCardDismissed) {
+      setInspectorCardDismissed(false);
     }
   }
 
@@ -498,7 +508,7 @@ export function Storefront3DStage({
         pointerParallaxRef.current = { x: px, y: py };
         applyBackdropTransform();
       }}
-      className="relative flex h-screen w-full flex-col overflow-hidden bg-[#0e0f12] text-[#f4f1ea] select-none"
+      className="relative flex h-dvh min-h-[540px] w-full flex-col overflow-hidden bg-[#0e0f12] text-[#f4f1ea] select-none"
     >
       {/* Living Architectural Showroom Backdrop (Ken Burns + 60fps Parallax + Light Sweeps) */}
       <div
@@ -563,23 +573,23 @@ export function Storefront3DStage({
       )}
 
       {/* Luxury Minimalist Top Header */}
-      <header className="relative z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#0e0f12]/72 px-4 py-3 backdrop-blur-md sm:px-7">
+      <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0e0f12]/72 px-3 py-2.5 backdrop-blur-md sm:gap-2.5 sm:px-7 sm:py-3">
         {/* Left: Back to Rail OR Atelier Wordmark + Rail/Catalog Switcher */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2.5">
           {viewLayout === 'rail' && mode === 'inspector' ? (
             <button
               type="button"
               onClick={() => setMode('rail')}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#3a3d45] bg-[#16181e]/90 px-4 py-1.5 text-[11px] font-semibold tracking-[0.18em] text-[#f4f1ea] uppercase transition hover:border-[#c6b69b] hover:text-[#c6b69b]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#3a3d45] bg-[#16181e]/90 px-3 py-1.5 text-[10px] font-semibold tracking-[0.16em] text-[#f4f1ea] uppercase transition hover:border-[#c6b69b] hover:text-[#c6b69b] sm:gap-2 sm:px-4 sm:text-[11px]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               Back to Rail
             </button>
           ) : (
             <>
-              <div className="mr-1 flex items-center gap-2">
+              <div className="mr-0.5 flex items-center gap-1.5 sm:mr-1 sm:gap-2">
                 <span className="h-2 w-2 rounded-full bg-[#9e1b1b]" />
-                <span className="font-editorial text-xl font-semibold tracking-[0.12em] text-[#f4f1ea] uppercase">
+                <span className="font-editorial text-lg font-semibold tracking-[0.12em] text-[#f4f1ea] uppercase sm:text-xl">
                   VTON
                 </span>
                 <span className="hidden text-[10px] font-semibold tracking-[0.22em] text-[#8d9096] uppercase sm:inline">
@@ -592,7 +602,7 @@ export function Storefront3DStage({
                 <button
                   type="button"
                   onClick={() => handleSwitchLayout('rail')}
-                  className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-semibold tracking-wider uppercase transition ${
+                  className={`cursor-pointer rounded-full px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase transition sm:px-3 sm:text-[11px] ${
                     viewLayout === 'rail'
                       ? 'bg-[#f4f1ea] text-[#0e0f12]'
                       : 'text-[#8d9096] hover:text-[#f4f1ea]'
@@ -603,14 +613,15 @@ export function Storefront3DStage({
                 <button
                   type="button"
                   onClick={() => handleSwitchLayout('grid')}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold tracking-wider uppercase transition ${
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase transition sm:px-3 sm:text-[11px] ${
                     viewLayout === 'grid'
                       ? 'bg-[#f4f1ea] text-[#0e0f12]'
                       : 'text-[#8d9096] hover:text-[#f4f1ea]'
                   }`}
                 >
                   <LayoutGrid className="h-3 w-3" />
-                  Catalog Grid
+                  <span className="hidden sm:inline">Catalog Grid</span>
+                  <span className="sm:hidden">Catalog</span>
                 </button>
               </div>
 
@@ -658,7 +669,7 @@ export function Storefront3DStage({
                     setActiveIndex(0);
                   }}
                   placeholder="Search collection..."
-                  className="w-36 rounded-full border border-[#383c47] bg-[#15171c] px-3 py-1 text-xs text-[#f4f1ea] placeholder-[#6b6f76] focus:border-[#c6b69b] focus:outline-none"
+                  className="order-last w-full rounded-full border border-[#383c47] bg-[#15171c] px-3 py-1.5 text-xs text-[#f4f1ea] placeholder-[#6b6f76] focus:border-[#c6b69b] focus:outline-none sm:order-none sm:w-36 sm:py-1"
                 />
               )}
             </>
@@ -666,11 +677,12 @@ export function Storefront3DStage({
         </div>
 
         {/* Right: Drop Shirt + Bag + AR Try-On */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => onOpenDropModal(null)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#2f333d] bg-[#15171c]/90 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[#e8e3d9] uppercase transition hover:border-[#c6b69b] hover:text-[#c6b69b]"
+            aria-label="Drop External Shirt"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#2f333d] bg-[#15171c]/90 px-2.5 py-1.5 text-[11px] font-semibold tracking-wider text-[#e8e3d9] uppercase transition hover:border-[#c6b69b] hover:text-[#c6b69b] sm:px-3"
           >
             <Upload className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Drop Shirt</span>
@@ -679,7 +691,7 @@ export function Storefront3DStage({
           <button
             type="button"
             onClick={() => setShowBagDrawer((v) => !v)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#2f333d] bg-[#15171c]/90 px-3 py-1.5 font-mono text-[11px] font-semibold tracking-wider text-[#f4f1ea] transition hover:border-[#c6b69b]"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#2f333d] bg-[#15171c]/90 px-2.5 py-1.5 font-mono text-[10px] font-semibold tracking-wider text-[#f4f1ea] transition hover:border-[#c6b69b] sm:gap-1.5 sm:px-3 sm:text-[11px]"
           >
             <ShoppingBag className="h-3.5 w-3.5 text-[#c6b69b]" />
             BAG ({bag.length})
@@ -690,7 +702,7 @@ export function Storefront3DStage({
             onClick={() => {
               if (activeProduct) onApplyTryOn(activeProduct.id);
             }}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#f4f1ea] px-3.5 py-1.5 text-[11px] font-bold tracking-wider text-[#0e0f12] uppercase transition hover:bg-[#c6b69b]"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#f4f1ea] px-2.5 py-1.5 text-[10px] font-bold tracking-wider text-[#0e0f12] uppercase transition hover:bg-[#c6b69b] sm:gap-1.5 sm:px-3.5 sm:text-[11px]"
           >
             <Camera className="h-3.5 w-3.5 text-[#9e1b1b]" />
             <span>Try-On AR</span>
@@ -700,7 +712,12 @@ export function Storefront3DStage({
 
       {/* Luxury Slide-Over Shopping Bag Drawer */}
       {showBagDrawer && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/55 backdrop-blur-xs">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowBagDrawer(false);
+          }}
+          className="fixed inset-0 z-40 flex justify-end bg-black/55 backdrop-blur-xs"
+        >
           <div
             ref={bagDrawerRef}
             className="flex h-full w-full max-w-sm flex-col border-l border-[#2a2d36] bg-[#14161b] text-[#f4f1ea] shadow-2xl"
@@ -716,13 +733,13 @@ export function Storefront3DStage({
                 type="button"
                 onClick={() => setShowBagDrawer(false)}
                 aria-label="Close bag"
-                className="cursor-pointer rounded-full p-1 text-[#8d9096] hover:text-[#f4f1ea]"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-[#1b1e25] text-[#e8e3d9] transition hover:border-[#c6b69b] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4 sm:p-5">
               {bag.length === 0 ? (
                 <div className="py-16 text-center text-xs text-[#8d9096]">
                   Your bag is currently empty. Add a piece from the 3D rail or
@@ -732,9 +749,16 @@ export function Storefront3DStage({
                 bag.map((item) => (
                   <div
                     key={item.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[#252831] bg-[#181a20] p-3 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#252831] bg-[#181a20] p-3 text-xs"
                   >
-                    <div className="flex min-w-0 items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBagDrawer(false);
+                        onOpenProductDetail(item.productId);
+                      }}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left transition hover:opacity-85"
+                    >
                       <span
                         className="h-4 w-4 shrink-0 rounded-full border border-white/25"
                         style={
@@ -751,10 +775,10 @@ export function Storefront3DStage({
                           {item.name}
                         </div>
                         <div className="text-[11px] text-[#8d9096]">
-                          {item.colorName} · Size {item.size}
+                          {item.colorName} · Size {item.size} · View shirt
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex shrink-0 items-center gap-2">
                       <span className="font-mono font-semibold text-[#c6b69b]">
@@ -764,9 +788,9 @@ export function Storefront3DStage({
                         type="button"
                         onClick={() => onRemoveFromBag(item.id)}
                         aria-label={`Remove ${item.name}`}
-                        className="cursor-pointer rounded p-1 text-[#8d9096] hover:text-[#9e1b1b]"
+                        className="cursor-pointer rounded-full p-1 text-[#8d9096] transition hover:bg-[#9e1b1b]/20 hover:text-[#f4f1ea]"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
@@ -877,7 +901,7 @@ export function Storefront3DStage({
               onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
               disabled={safeIndex === 0}
               aria-label="Previous garment"
-              className="pointer-events-auto absolute top-1/2 left-3 z-10 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-[#14161b]/80 text-[#f4f1ea] shadow-lg backdrop-blur-md transition hover:border-[#c6b69b] hover:bg-[#f4f1ea] hover:text-[#0e0f12] disabled:cursor-not-allowed disabled:opacity-25 sm:left-6"
+              className="pointer-events-auto absolute top-[35%] left-2 z-10 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-[#14161b]/80 text-[#f4f1ea] shadow-lg backdrop-blur-md transition hover:border-[#c6b69b] hover:bg-[#f4f1ea] hover:text-[#0e0f12] disabled:cursor-not-allowed disabled:opacity-25 sm:top-1/2 sm:left-6 sm:h-10 sm:w-10"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -891,29 +915,29 @@ export function Storefront3DStage({
               }
               disabled={safeIndex >= sortedProducts.length - 1}
               aria-label="Next garment"
-              className="pointer-events-auto absolute top-1/2 right-3 z-10 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-[#14161b]/80 text-[#f4f1ea] shadow-lg backdrop-blur-md transition hover:border-[#c6b69b] hover:bg-[#f4f1ea] hover:text-[#0e0f12] disabled:cursor-not-allowed disabled:opacity-25 sm:right-6"
+              className="pointer-events-auto absolute top-[35%] right-2 z-10 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-[#14161b]/80 text-[#f4f1ea] shadow-lg backdrop-blur-md transition hover:border-[#c6b69b] hover:bg-[#f4f1ea] hover:text-[#0e0f12] disabled:cursor-not-allowed disabled:opacity-25 sm:top-1/2 sm:right-6 sm:h-10 sm:w-10"
             >
               <ArrowRight className="h-4 w-4" />
             </button>
 
             {/* Bottom-center Editorial Selected Garment Pedestal Card */}
-            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center px-3 text-center">
+            <div className="pointer-events-none absolute inset-x-0 bottom-2 z-10 flex flex-col items-center px-2.5 text-center sm:bottom-3 sm:px-3">
               {!railCardDismissed ? (
                 <div
                   ref={railCardRef}
-                  className="pointer-events-auto relative flex w-full max-w-lg flex-col items-center rounded-2xl border border-[#2d3039] bg-[#14161b]/85 px-5 py-3.5 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:px-6"
+                  className="pointer-events-auto relative flex w-full max-w-lg flex-col items-center rounded-2xl border border-[#2d3039] bg-[#14161b]/88 px-3.5 py-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:px-6 sm:py-3.5"
                 >
                   <button
                     type="button"
                     onClick={() => setRailCardDismissed(true)}
                     aria-label="Hide product details card"
                     title="Hide details card"
-                    className="absolute top-2.5 right-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#1a1c22]/85 text-[#8d9096] transition hover:border-[#c6b69b]/60 hover:bg-[#23262f] hover:text-[#f4f1ea]"
+                    className="absolute top-2 right-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-[#22252e]/95 text-[#e8e3d9] transition hover:border-[#9e1b1b] hover:bg-[#9e1b1b] hover:text-white sm:top-2.5 sm:right-2.5"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
 
-                  <div className="flex items-center gap-2 px-7 font-mono text-[10px] font-semibold tracking-[0.2em] text-[#c6b69b] uppercase">
+                  <div className="flex items-center gap-1.5 px-7 font-mono text-[9.5px] font-semibold tracking-[0.16em] text-[#c6b69b] uppercase sm:gap-2 sm:text-[10px] sm:tracking-[0.2em]">
                   <span>{activeProduct.categoryLabel}</span>
                   <span>·</span>
                   <span>
@@ -928,10 +952,10 @@ export function Storefront3DStage({
                   </span>
                 </div>
 
-                <h1 className="mt-1 font-editorial text-2xl font-semibold tracking-wide text-[#f4f1ea] sm:text-3xl">
+                <h1 className="mt-0.5 font-editorial text-xl font-semibold tracking-wide text-[#f4f1ea] sm:mt-1 sm:text-3xl">
                   {activeProduct.name}
                 </h1>
-                <p className="mt-0.5 text-xs text-[#8d9096]">
+                <p className="mt-0.5 text-[11px] text-[#8d9096] sm:text-xs">
                   <span className="font-mono font-semibold text-[#e8e3d9]">
                     PKR {activeProduct.price.toLocaleString()}
                   </span>{' '}
@@ -939,7 +963,7 @@ export function Storefront3DStage({
                 </p>
 
                 {/* 5 Sizes Selector (S / M / L / XL / XXL) */}
-                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1 sm:mt-2.5 sm:gap-1.5">
                   {activeProduct.sizes.map((size) => {
                     const isSelected = size === activeSize;
                     return (
@@ -947,7 +971,7 @@ export function Storefront3DStage({
                         key={size}
                         type="button"
                         onClick={() => onSelectSize(activeProduct.id, size)}
-                        className={`cursor-pointer rounded-md border px-2.5 py-0.5 font-mono text-[11px] font-semibold transition ${
+                        className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold transition sm:px-2.5 sm:text-[11px] ${
                           isSelected
                             ? 'border-[#f4f1ea] bg-[#f4f1ea] text-[#0e0f12]'
                             : 'border-[#333640] bg-[#1a1c22] text-[#c8c5bd] hover:border-[#c6b69b]'
@@ -959,11 +983,11 @@ export function Storefront3DStage({
                   })}
                 </div>
 
-                <div className="mt-3 flex w-full flex-wrap items-center justify-center gap-2">
+                <div className="mt-2.5 flex w-full flex-wrap items-center justify-center gap-1.5 sm:mt-3 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => setMode('inspector')}
-                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#3a3e49] bg-[#1b1e25] px-4 py-2 text-[11px] font-semibold tracking-[0.16em] whitespace-nowrap text-[#f4f1ea] uppercase transition hover:border-[#c6b69b]"
+                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl border border-[#3a3e49] bg-[#1b1e25] px-2.5 py-1.5 text-[10px] font-semibold tracking-[0.12em] whitespace-nowrap text-[#f4f1ea] uppercase transition hover:border-[#c6b69b] sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[11px] sm:tracking-[0.16em]"
                   >
                     <Eye className="h-3.5 w-3.5 text-[#c6b69b]" />
                     3D Inspect
@@ -971,14 +995,14 @@ export function Storefront3DStage({
                   <button
                     type="button"
                     onClick={() => onOpenProductDetail(activeProduct.id)}
-                    className="cursor-pointer rounded-xl border border-[#3a3e49] bg-transparent px-3.5 py-2 text-[11px] font-semibold tracking-[0.14em] whitespace-nowrap text-[#c6b69b] uppercase transition hover:border-[#f4f1ea] hover:text-[#f4f1ea]"
+                    className="cursor-pointer rounded-xl border border-[#3a3e49] bg-transparent px-2.5 py-1.5 text-[10px] font-semibold tracking-[0.1em] whitespace-nowrap text-[#c6b69b] uppercase transition hover:border-[#f4f1ea] hover:text-[#f4f1ea] sm:px-3.5 sm:py-2 sm:text-[11px] sm:tracking-[0.14em]"
                   >
                     View Product
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyTryOn(activeProduct.id)}
-                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#f4f1ea] px-4 py-2 text-[11px] font-bold tracking-[0.16em] whitespace-nowrap text-[#0e0f12] uppercase transition hover:bg-[#c6b69b]"
+                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-[#f4f1ea] px-2.5 py-1.5 text-[10px] font-bold tracking-[0.12em] whitespace-nowrap text-[#0e0f12] uppercase transition hover:bg-[#c6b69b] sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[11px] sm:tracking-[0.16em]"
                   >
                     <Camera className="h-3.5 w-3.5 text-[#9e1b1b]" />
                     Try in AR
@@ -1015,21 +1039,35 @@ export function Storefront3DStage({
               </button>
             </div>
 
-            <aside
-              ref={inspectorAsideRef}
-              className="absolute right-3 bottom-3 left-3 z-10 mx-auto max-w-sm rounded-2xl border border-[#2d3039] bg-[#14161b]/92 p-5 text-[#f4f1ea] shadow-2xl backdrop-blur-xl sm:top-1/2 sm:right-7 sm:bottom-auto sm:left-auto sm:w-90 sm:-translate-y-1/2"
-            >
-              <div className="flex items-center justify-between font-mono text-[10px] font-semibold tracking-[0.18em] text-[#c6b69b] uppercase">
-                <span>
-                  {activeProduct.categoryLabel} ·{' '}
-                  {activeProduct.sleeve_type === 'half'
-                    ? 'Half Sleeve'
-                    : 'Full Sleeve'}
-                </span>
-                <span>PKR {activeProduct.price.toLocaleString()}</span>
-              </div>
+            {!inspectorCardDismissed ? (
+              <aside
+                ref={inspectorAsideRef}
+                className="absolute right-2.5 bottom-2.5 left-2.5 z-10 mx-auto max-h-[47dvh] max-w-sm overflow-y-auto rounded-2xl border border-[#2d3039] bg-[#14161b]/92 p-3.5 text-[#f4f1ea] shadow-2xl backdrop-blur-xl sm:top-1/2 sm:right-7 sm:bottom-auto sm:left-auto sm:max-h-none sm:w-90 sm:-translate-y-1/2 sm:overflow-visible sm:p-5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 font-mono text-[10px] font-semibold tracking-[0.18em] text-[#c6b69b] uppercase">
+                    <span>
+                      {activeProduct.categoryLabel} ·{' '}
+                      {activeProduct.sleeve_type === 'half'
+                        ? 'Half Sleeve'
+                        : 'Full Sleeve'}
+                    </span>
+                    <span className="text-[#e8e3d9]">
+                      PKR {activeProduct.price.toLocaleString()}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorCardDismissed(true)}
+                    aria-label="Hide inspector details"
+                    title="Hide details to view full shirt"
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-[#22252e]/95 text-[#e8e3d9] transition hover:border-[#9e1b1b] hover:bg-[#9e1b1b] hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
 
-              <h2 className="mt-1.5 font-editorial text-3xl font-semibold tracking-wide text-[#f4f1ea]">
+                <h2 className="mt-1 font-editorial text-2xl font-semibold tracking-wide text-[#f4f1ea] sm:mt-1.5 sm:text-3xl">
                 {activeProduct.name}
               </h2>
               <p className="mt-0.5 text-xs text-[#8d9096]">
@@ -1182,7 +1220,19 @@ export function Storefront3DStage({
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
-            </aside>
+              </aside>
+            ) : (
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center sm:justify-end sm:px-7">
+                <button
+                  type="button"
+                  onClick={() => setInspectorCardDismissed(false)}
+                  className="pointer-events-auto inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#2d3039] bg-[#14161b]/88 px-4 py-2 text-[11px] font-semibold tracking-[0.16em] text-[#e8e3d9] uppercase shadow-xl backdrop-blur-xl transition hover:border-[#c6b69b] hover:text-[#f4f1ea]"
+                >
+                  <Eye className="h-3.5 w-3.5 text-[#c6b69b]" />
+                  Show Details
+                </button>
+              </div>
+            )}
           </>
         )}
       </main>

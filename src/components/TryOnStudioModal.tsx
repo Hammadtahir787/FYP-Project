@@ -1074,23 +1074,23 @@ export function TryOnStudioModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-0 backdrop-blur-xs sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Virtual Try-On Studio"
     >
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className="flex h-[100dvh] max-h-[100dvh] w-full max-w-6xl flex-col overflow-hidden rounded-none bg-white shadow-2xl sm:h-auto sm:max-h-[94dvh] sm:rounded-2xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+        <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2.5 sm:px-5 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white">
               <Sparkles className="h-4 w-4" />
             </span>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 sm:text-base">
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-bold text-slate-900 sm:text-base">
                 Virtual Try-On Studio
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="truncate text-[11px] text-slate-500 sm:text-xs">
                 Applying:{' '}
                 <span className="font-medium text-slate-800">
                   {activeProduct.name}
@@ -1104,7 +1104,7 @@ export function TryOnStudioModal({
             type="button"
             onClick={handleClose}
             aria-label="Close Try-On Studio"
-            className="cursor-pointer rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+            className="shrink-0 cursor-pointer rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
           >
             <X className="h-5 w-5" />
           </button>
@@ -1113,10 +1113,10 @@ export function TryOnStudioModal({
         {/* Split Body */}
         <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
           {/* Left: Synchronized Real-Time Clothing Replacement + HD AI Stage */}
-          <div className="flex flex-col justify-between bg-slate-950 p-4 lg:col-span-8">
+          <div className="flex flex-col justify-between bg-slate-950 p-2.5 sm:p-4 lg:col-span-8">
             <div
               ref={stageRef}
-              className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/10"
+              className="relative flex min-h-[340px] w-full flex-col overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/10 sm:block sm:min-h-0 sm:aspect-[4/3]"
             >
               <input
                 ref={photoUploadInputRef}
@@ -1170,12 +1170,12 @@ export function TryOnStudioModal({
                 </>
               ) : (
                 !isStaticAiStage && (
-                  <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                    <div className="mb-3 rounded-2xl bg-white/5 p-3 ring-1 ring-white/10">
+                  <div className="flex min-h-[340px] flex-1 flex-col items-center justify-center px-4 py-6 text-center sm:h-full sm:px-6">
+                    <div className="mb-2.5 rounded-2xl bg-white/5 p-2.5 ring-1 ring-white/10 sm:mb-3 sm:p-3">
                       <GarmentPreview
                         type={activeProduct.category}
                         colorHex={activeColor.hex}
-                        className="h-32 w-32 sm:h-36 sm:w-36"
+                        className="h-24 w-24 sm:h-36 sm:w-36"
                       />
                     </div>
                     <h3 className="text-base font-semibold text-white">
@@ -1299,125 +1299,129 @@ export function TryOnStudioModal({
                 </div>
               )}
 
-              {/* Fixed, Non-Jumping Top-Left Mode Bar */}
+              {/* Non-overlapping Top Mode Bar & Status Strip (stacked above camera on mobile, floating top corners on desktop) */}
               {(stream || isStaticAiStage) && (
-                <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-                  {stream && (
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchMode('live')}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow backdrop-blur-md transition ${
-                        viewMode === 'live' && !isGeneratingAi
-                          ? 'bg-emerald-600/95 text-white'
-                          : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
+                <div className="order-first z-10 flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 bg-slate-950/90 p-2 sm:pointer-events-none sm:absolute sm:inset-x-3 sm:top-3 sm:order-none sm:border-b-0 sm:bg-transparent sm:p-0">
+                  {(stream || isStaticAiStage) && (
+                    <div className="flex flex-wrap items-center gap-1.5 sm:pointer-events-auto">
+                      {stream && (
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchMode('live')}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow backdrop-blur-md transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                            viewMode === 'live' && !isGeneratingAi
+                              ? 'bg-emerald-600/95 text-white'
+                              : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span
+                            className={`h-2 w-2 rounded-full bg-white ${
+                              viewMode === 'live' ? 'animate-pulse' : 'opacity-60'
+                            }`}
+                          />
+                          <Video className="h-3.5 w-3.5" />
+                          <span>Live</span>
+                          <span className="hidden sm:inline">Real-Time</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchMode('ai-photo')}
+                        disabled={isGeneratingAi}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow backdrop-blur-md transition disabled:opacity-60 sm:gap-1.5 sm:px-3 sm:text-xs ${
+                          viewMode === 'ai-photo'
+                            ? 'bg-teal-600/95 text-white'
+                            : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
+                        }`}
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                        HD AI
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSwitchMode(
+                            viewMode === 'original' ? 'live' : 'original'
+                          )
+                        }
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow backdrop-blur-md transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                          viewMode === 'original'
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
+                        }`}
+                      >
+                        <SplitSquareHorizontal className="h-3.5 w-3.5" />
+                        Original
+                      </button>
+
+                      {viewMode === 'live' && stream && !isGeneratingAi && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSkeleton((v) => !v)}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow backdrop-blur-md transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                            showSkeleton
+                              ? 'bg-cyan-600/90 text-white hover:bg-cyan-500'
+                              : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
+                          }`}
+                        >
+                          {showSkeleton ? (
+                            <Eye className="h-3.5 w-3.5" />
+                          ) : (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          )}
+                          <span>Landmarks: {showSkeleton ? 'ON' : 'OFF'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {(stream || (aiResult && viewMode === 'ai-photo')) && (
+                    <div
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold text-white shadow backdrop-blur-md sm:px-3 sm:text-xs ${
+                        viewMode === 'ai-photo' && aiResult
+                          ? 'bg-teal-600/95'
+                          : trackerStatus === 'loading'
+                            ? 'bg-amber-600/90'
+                            : trackerStatus === 'error'
+                              ? 'bg-rose-600/90'
+                              : tailorSnapshot.stage === 'POSTURE_CHECK'
+                                ? 'bg-amber-600/90'
+                                : tailorSnapshot.stage === 'BODY_MEASUREMENT'
+                                  ? 'bg-sky-600/90'
+                                  : poseDetected
+                                    ? 'bg-emerald-600/90'
+                                    : 'bg-slate-800/85 ring-1 ring-white/20'
                       }`}
                     >
                       <span
                         className={`h-2 w-2 rounded-full bg-white ${
-                          viewMode === 'live' ? 'animate-pulse' : 'opacity-60'
+                          trackerStatus === 'loading' ||
+                          (viewMode === 'live' && poseDetected)
+                            ? 'animate-pulse'
+                            : ''
                         }`}
                       />
-                      <Video className="h-3.5 w-3.5" />
-                      Live Real-Time
-                    </button>
+                      {viewMode === 'ai-photo' && aiResult
+                        ? `${aiResult.modelUsed} · ${aiResult.elapsedSeconds}s`
+                        : trackerStatus === 'loading'
+                          ? 'Loading Live Cloth AI...'
+                          : trackerStatus === 'error'
+                            ? 'Model Load Error'
+                            : viewMode === 'original'
+                              ? `Original Camera · ${fps} FPS`
+                              : tailorSnapshot.stage === 'POSTURE_CHECK'
+                                ? `Posture Check · ${fps} FPS`
+                                : tailorSnapshot.stage === 'BODY_MEASUREMENT'
+                                  ? tailorSnapshot.awaitingConfirmation
+                                    ? `Measurement Locked · ${fps} FPS`
+                                    : `Scanning ${Math.round(tailorSnapshot.scanProgress * 100)}% · ${fps} FPS`
+                                  : poseDetected
+                                    ? `Live Try-On · ${fps} FPS`
+                                    : `Live Active · ${fps} FPS`}
+                    </div>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchMode('ai-photo')}
-                    disabled={isGeneratingAi}
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow backdrop-blur-md transition disabled:opacity-60 ${
-                      viewMode === 'ai-photo'
-                        ? 'bg-teal-600/95 text-white'
-                        : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
-                    }`}
-                  >
-                    <ImageIcon className="h-3.5 w-3.5" />
-                    HD AI Photo
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleSwitchMode(
-                        viewMode === 'original' ? 'live' : 'original'
-                      )
-                    }
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow backdrop-blur-md transition ${
-                      viewMode === 'original'
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
-                    }`}
-                  >
-                    <SplitSquareHorizontal className="h-3.5 w-3.5" />
-                    Original
-                  </button>
-
-                  {viewMode === 'live' && stream && !isGeneratingAi && (
-                    <button
-                      type="button"
-                      onClick={() => setShowSkeleton((v) => !v)}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow backdrop-blur-md transition ${
-                        showSkeleton
-                          ? 'bg-cyan-600/90 text-white hover:bg-cyan-500'
-                          : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
-                      }`}
-                    >
-                      {showSkeleton ? (
-                        <Eye className="h-3.5 w-3.5" />
-                      ) : (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      )}
-                      Landmarks: {showSkeleton ? 'ON' : 'OFF'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Top-right Status Badge */}
-              {(stream || (aiResult && viewMode === 'ai-photo')) && (
-                <div
-                  className={`absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-white shadow backdrop-blur-md ${
-                    viewMode === 'ai-photo' && aiResult
-                      ? 'bg-teal-600/95'
-                      : trackerStatus === 'loading'
-                        ? 'bg-amber-600/90'
-                        : trackerStatus === 'error'
-                          ? 'bg-rose-600/90'
-                          : tailorSnapshot.stage === 'POSTURE_CHECK'
-                            ? 'bg-amber-600/90'
-                            : tailorSnapshot.stage === 'BODY_MEASUREMENT'
-                              ? 'bg-sky-600/90'
-                              : poseDetected
-                                ? 'bg-emerald-600/90'
-                                : 'bg-slate-800/85 ring-1 ring-white/20'
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full bg-white ${
-                      trackerStatus === 'loading' ||
-                      (viewMode === 'live' && poseDetected)
-                        ? 'animate-pulse'
-                        : ''
-                    }`}
-                  />
-                  {viewMode === 'ai-photo' && aiResult
-                    ? `${aiResult.modelUsed} · ${aiResult.elapsedSeconds}s`
-                    : trackerStatus === 'loading'
-                      ? 'Loading Live Cloth AI...'
-                      : trackerStatus === 'error'
-                        ? 'Model Load Error'
-                        : viewMode === 'original'
-                          ? `Original Camera · ${fps} FPS`
-                          : tailorSnapshot.stage === 'POSTURE_CHECK'
-                            ? `Posture Check · ${fps} FPS`
-                            : tailorSnapshot.stage === 'BODY_MEASUREMENT'
-                              ? tailorSnapshot.awaitingConfirmation
-                                ? `Measurement Locked · ${fps} FPS`
-                                : `Scanning ${Math.round(tailorSnapshot.scanProgress * 100)}% · ${fps} FPS`
-                              : poseDetected
-                                ? `Live Try-On · ${fps} FPS`
-                                : `Live Active · ${fps} FPS`}
                 </div>
               )}
 
@@ -1429,16 +1433,16 @@ export function TryOnStudioModal({
                   <>
                     {/* Stage 1: Upper-Body & Waist Gate HUD */}
                     {tailorSnapshot.stage === 'POSTURE_CHECK' && (
-                      <div className="pointer-events-none absolute inset-x-4 bottom-20 flex justify-center sm:inset-x-8">
-                        <div className="w-full max-w-lg rounded-2xl border border-amber-400/50 bg-slate-950/88 p-4 text-center text-white shadow-2xl backdrop-blur-md">
-                          <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                            <AlertTriangle className="h-3.5 w-3.5" />
+                      <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex justify-center sm:inset-x-8 sm:bottom-20">
+                        <div className="w-full max-w-lg rounded-2xl border border-amber-400/50 bg-slate-950/88 p-2.5 text-center text-white shadow-2xl backdrop-blur-md sm:p-4">
+                          <div className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 sm:gap-1.5 sm:px-2.5 sm:text-[11px]">
+                            <AlertTriangle className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                             Stage 1 · Upper-Body &amp; Waist Check
                           </div>
-                          <p className="mt-2 text-sm font-semibold text-white">
+                          <p className="mt-1.5 text-xs font-semibold text-white sm:mt-2 sm:text-sm">
                             {tailorSnapshot.posture.prompt || POSTURE_PROMPT_MESSAGE}
                           </p>
-                          <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
+                          <div className="mt-2 flex flex-wrap items-center justify-center gap-1 text-[10px] sm:mt-3 sm:gap-1.5 sm:text-[11px]">
                             {[
                               {
                                 label: 'Shoulders',
@@ -1480,10 +1484,10 @@ export function TryOnStudioModal({
 
                     {/* Stage 2: 3-Second (~30 Frames) Body Measurement Scan & Pre-Try-On Confirmation */}
                     {tailorSnapshot.stage === 'BODY_MEASUREMENT' && (
-                      <div className="absolute inset-x-4 bottom-20 flex justify-center sm:inset-x-8">
+                      <div className="absolute inset-x-2.5 bottom-2.5 flex justify-center sm:inset-x-8 sm:bottom-20">
                         {tailorSnapshot.awaitingConfirmation &&
                         tailorSnapshot.measurement ? (
-                          <div className="w-full max-w-lg rounded-2xl border border-teal-400/60 bg-slate-950/92 p-4 text-center text-white shadow-2xl backdrop-blur-md">
+                          <div className="w-full max-w-lg rounded-2xl border border-teal-400/60 bg-slate-950/92 p-3 text-center text-white shadow-2xl backdrop-blur-md sm:p-4">
                             <div className="inline-flex items-center gap-1.5 rounded-full bg-teal-500/20 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-teal-300">
                               <Ruler className="h-3.5 w-3.5" />
                               Measurement Complete
@@ -1575,7 +1579,7 @@ export function TryOnStudioModal({
                             </div>
                           )}
 
-                          <div className="absolute right-3 bottom-3 flex flex-wrap items-center justify-end gap-1.5">
+                          <div className="hidden flex-wrap items-center justify-end gap-1.5 sm:absolute sm:right-3 sm:bottom-3 sm:flex">
                             <div className="pointer-events-none rounded-xl bg-slate-950/85 px-3 py-1.5 text-[11px] font-semibold text-white ring-1 ring-white/15 backdrop-blur-md">
                               Shoulder Width:{' '}
                               {tailorSnapshot.measurement.shoulderCm.toFixed(1)}{' '}
@@ -1616,8 +1620,8 @@ export function TryOnStudioModal({
                 </div>
               )}
 
-              {/* Bottom-left Applied Garment HUD Pill */}
-              <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2.5 rounded-xl bg-slate-950/80 px-3 py-2 text-xs text-white backdrop-blur-md ring-1 ring-white/15">
+              {/* Bottom-left Applied Garment HUD Pill (desktop overlay; rendered cleanly below stage on phones) */}
+              <div className="pointer-events-none hidden items-center gap-2.5 rounded-xl bg-slate-950/80 px-3 py-2 text-xs text-white ring-1 ring-white/15 backdrop-blur-md sm:absolute sm:bottom-3 sm:left-3 sm:flex">
                 <span
                   className="h-4 w-4 rounded-full border border-white/40"
                   style={{ backgroundColor: activeColor.hex }}
@@ -1667,6 +1671,42 @@ export function TryOnStudioModal({
                   Saved image!
                 </div>
               )}
+            </div>
+
+            {/* Mobile-only Applied Garment & Measurement Summary Bar (keeps live phone camera uncluttered) */}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/90 px-3 py-2 text-xs text-white sm:hidden">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/40"
+                  style={{ backgroundColor: activeColor.hex }}
+                />
+                <div className="min-w-0">
+                  <div className="truncate font-semibold">
+                    {customGlbName ? `Custom: ${customGlbName}` : activeProduct.name}
+                  </div>
+                  <div className="truncate text-[11px] text-slate-300">
+                    {activeColor.name} · Size {activeSize} ·{' '}
+                    {activeProduct.sleeve_type === 'half' ? 'Half' : 'Full'}
+                  </div>
+                </div>
+              </div>
+              {tailorSnapshot.stage === 'TRY_ON' &&
+                tailorSnapshot.measurement && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-teal-300">
+                      {tailorSnapshot.measurement.shoulderCm.toFixed(1)} cm ·{' '}
+                      {tailorSnapshot.measurement.recommendedSize}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRemeasure}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-white ring-1 ring-white/15"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Re-scan
+                    </button>
+                  </div>
+                )}
             </div>
 
             {/* Bottom Action Bar */}

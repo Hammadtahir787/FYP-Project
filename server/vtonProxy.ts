@@ -65,6 +65,20 @@ function base64ToBlob(dataOrBase64: string, mimeType: string): Blob {
 }
 
 function readJsonBody(req: IncomingMessage): Promise<VtonProxyBody> {
+  const preParsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (preParsed !== undefined) {
+    if (typeof preParsed === 'string') {
+      try {
+        return Promise.resolve(JSON.parse(preParsed) as VtonProxyBody);
+      } catch {
+        return Promise.reject(new Error('Invalid JSON request body.'));
+      }
+    }
+    if (typeof preParsed === 'object' && preParsed !== null) {
+      return Promise.resolve(preParsed as VtonProxyBody);
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -250,6 +264,95 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
+export function handleVtonPost(
+  req: IncomingMessage,
+  res: ServerResponse
+): void {
+  let clientClosed = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+    }
+  });
+
+  const start = Date.now();
+
+  void (async () => {
+    try {
+      const body = await readJsonBody(req);
+      const person4x3Blob = base64ToBlob(body.person4x3Base64, 'image/jpeg');
+      const personPadded3x4Blob = base64ToBlob(
+        body.personPadded3x4Base64,
+        'image/jpeg'
+      );
+      const garmentBlob = base64ToBlob(body.garmentCatalogBase64, 'image/png');
+      const trimmedToken = body.hfToken?.trim();
+      const hasToken = Boolean(trimmedToken && trimmedToken.startsWith('hf_'));
+
+      const chosen = body.provider ?? 'auto';
+      const queue: ProviderDef[] =
+        chosen === 'auto'
+          ? hasToken
+            ? [
+                PROVIDERS['qwen-lightning'],
+                PROVIDERS['flux-kontext'],
+                PROVIDERS['idm-vton'],
+                PROVIDERS.leffa,
+              ]
+            : [
+                PROVIDERS['idm-vton'],
+                PROVIDERS.leffa,
+                PROVIDERS['qwen-lightning'],
+                PROVIDERS['flux-kontext'],
+              ]
+          : [PROVIDERS[chosen]];
+
+      const errors: string[] = [];
+
+      for (const def of queue) {
+        if (clientClosed) return;
+        try {
+          const result = await invokeProvider(
+            def,
+            body,
+            person4x3Blob,
+            personPadded3x4Blob,
+            garmentBlob,
+            trimmedToken
+          );
+          if (clientClosed) return;
+          const elapsedSeconds = Math.max(
+            1,
+            Math.round((Date.now() - start) / 100) / 10
+          );
+          sendJson(res, 200, {
+            ok: true,
+            ...result,
+            elapsedSeconds,
+          });
+          return;
+        } catch (err) {
+          errors.push(`${def.label}: ${formatErr(err)}`);
+        }
+      }
+
+      if (!clientClosed) {
+        sendJson(res, 502, {
+          ok: false,
+          error: `All open-source AI endpoints failed. ${errors.join(' | ')}`,
+        });
+      }
+    } catch (err) {
+      if (!clientClosed) {
+        sendJson(res, 400, {
+          ok: false,
+          error: formatErr(err),
+        });
+      }
+    }
+  })();
+}
+
 function attachVtonMiddleware(
   middlewares: {
     use: (
@@ -267,90 +370,7 @@ function attachVtonMiddleware(
       next();
       return;
     }
-
-    let clientClosed = false;
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientClosed = true;
-      }
-    });
-
-    const start = Date.now();
-
-    void (async () => {
-      try {
-        const body = await readJsonBody(req);
-        const person4x3Blob = base64ToBlob(body.person4x3Base64, 'image/jpeg');
-        const personPadded3x4Blob = base64ToBlob(
-          body.personPadded3x4Base64,
-          'image/jpeg'
-        );
-        const garmentBlob = base64ToBlob(body.garmentCatalogBase64, 'image/png');
-        const trimmedToken = body.hfToken?.trim();
-        const hasToken = Boolean(trimmedToken && trimmedToken.startsWith('hf_'));
-
-        const chosen = body.provider ?? 'auto';
-        const queue: ProviderDef[] =
-          chosen === 'auto'
-            ? hasToken
-              ? [
-                  PROVIDERS['qwen-lightning'],
-                  PROVIDERS['flux-kontext'],
-                  PROVIDERS['idm-vton'],
-                  PROVIDERS.leffa,
-                ]
-              : [
-                  PROVIDERS['idm-vton'],
-                  PROVIDERS.leffa,
-                  PROVIDERS['qwen-lightning'],
-                  PROVIDERS['flux-kontext'],
-                ]
-            : [PROVIDERS[chosen]];
-
-        const errors: string[] = [];
-
-        for (const def of queue) {
-          if (clientClosed) return;
-          try {
-            const result = await invokeProvider(
-              def,
-              body,
-              person4x3Blob,
-              personPadded3x4Blob,
-              garmentBlob,
-              trimmedToken
-            );
-            if (clientClosed) return;
-            const elapsedSeconds = Math.max(
-              1,
-              Math.round((Date.now() - start) / 100) / 10
-            );
-            sendJson(res, 200, {
-              ok: true,
-              ...result,
-              elapsedSeconds,
-            });
-            return;
-          } catch (err) {
-            errors.push(`${def.label}: ${formatErr(err)}`);
-          }
-        }
-
-        if (!clientClosed) {
-          sendJson(res, 502, {
-            ok: false,
-            error: `All open-source AI endpoints failed. ${errors.join(' | ')}`,
-          });
-        }
-      } catch (err) {
-        if (!clientClosed) {
-          sendJson(res, 400, {
-            ok: false,
-            error: formatErr(err),
-          });
-        }
-      }
-    })();
+    handleVtonPost(req, res);
   });
 }
 

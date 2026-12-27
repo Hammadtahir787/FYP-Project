@@ -122,6 +122,13 @@ export function AdminPanelModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode }),
       });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setAuthError(
+          `Admin auth endpoint returned HTTP ${resp.status} instead of JSON.`
+        );
+        return;
+      }
       const data = (await resp.json()) as { ok: boolean; error?: string };
       if (!resp.ok || !data.ok) {
         setAuthError(data.error || 'Incorrect passcode.');
@@ -299,12 +306,12 @@ export function AdminPanelModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-2 backdrop-blur-xs sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Admin Catalog Panel"
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className="flex max-h-[95dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-center gap-2.5">

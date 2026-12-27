@@ -250,7 +250,7 @@ export function DropGarmentModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-2 backdrop-blur-xs sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Drag and Drop External Shirt"
@@ -258,7 +258,7 @@ export function DropGarmentModal({
     >
       <div
         ref={modalCardRef}
-        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl"
+        className="max-h-[95dvh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-center gap-2">
@@ -427,7 +427,7 @@ export function DropGarmentModal({
             >
               Paste Image URL
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <div className="relative flex-1">
                 <Link2 className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
@@ -471,7 +471,7 @@ export function DropGarmentModal({
           )}
 
           {/* Upper-body options */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label
               htmlFor="external-garment-label"
               className="block text-xs font-medium text-slate-700"

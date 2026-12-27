@@ -108,17 +108,17 @@ export function ProductDetailModal({
       onClick={(e) => {
         if (e.target === backdropRef.current) handleAnimatedClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-0 backdrop-blur-md sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label={`Product details for ${product.name}`}
     >
       <div
         ref={panelRef}
-        className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-[#2a2d36] bg-[#14161b] text-[#f4f1ea] shadow-2xl"
+        className="flex h-[100dvh] max-h-[100dvh] w-full max-w-5xl flex-col overflow-hidden rounded-none border-0 border-[#2a2d36] bg-[#14161b] text-[#f4f1ea] shadow-2xl sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl sm:border"
       >
         {/* Top Bar */}
-        <div className="flex items-center justify-between border-b border-[#242730] px-5 py-3.5 sm:px-7">
+        <div className="flex items-center justify-between border-b border-[#242730] px-4 py-3 sm:px-7 sm:py-3.5">
           <div className="flex items-center gap-2.5 text-[11px] font-semibold tracking-[0.2em] text-[#c6b69b] uppercase">
             <span className="h-1.5 w-1.5 rounded-full bg-[#9e1b1b]" />
             <span>Atelier Dossier · {product.categoryLabel}</span>
@@ -134,13 +134,13 @@ export function ProductDetailModal({
         </div>
 
         {/* Scrollable Detail Content */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-7">
-          <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-7">
+          <div className="grid grid-cols-1 gap-5 sm:gap-8 lg:grid-cols-12">
             {/* Left: Large Interactive Studio Photography Stage */}
             <div
               onMouseMove={handleStageMouseMove}
               onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
-              className="relative flex min-h-[300px] items-center justify-center overflow-hidden rounded-2xl border border-[#252831] bg-gradient-to-b from-[#21242c] via-[#17191f] to-[#111317] p-6 lg:col-span-6"
+              className="relative flex min-h-[210px] items-center justify-center overflow-hidden rounded-2xl border border-[#252831] bg-gradient-to-b from-[#21242c] via-[#17191f] to-[#111317] p-4 sm:min-h-[300px] sm:p-6 lg:col-span-6"
             >
               <div
                 aria-hidden="true"
@@ -158,7 +158,7 @@ export function ProductDetailModal({
                   colorHex={activeColor.hex}
                   imageUrl={product.imageUrl}
                   preserveOriginalColor={product.preserveOriginalColor}
-                  className="h-64 w-64 drop-shadow-[0_24px_34px_rgba(0,0,0,0.65)] sm:h-80 sm:w-80"
+                  className="h-44 w-44 drop-shadow-[0_24px_34px_rgba(0,0,0,0.65)] sm:h-80 sm:w-80"
                 />
               </div>
 
