@@ -13,6 +13,7 @@ export interface Overlay2DOptions {
   drawSkeleton: boolean;
   drawChinOcclusion: boolean;
   videoEl: HTMLVideoElement | null;
+  mirrored?: boolean;
   garmentType: GarmentType;
   sleeveType: SleeveType;
   colorHex: string;
@@ -90,7 +91,8 @@ function drawChinOcclusion(
   videoEl: HTMLVideoElement,
   stageW: number,
   stageH: number,
-  pose: TrackedPose
+  pose: TrackedPose,
+  mirrored = true
 ) {
   if (!pose.chinPoint || videoEl.videoWidth <= 0 || videoEl.readyState < 2) {
     return;
@@ -122,8 +124,10 @@ function drawChinOcclusion(
   ctx.clip();
 
   ctx.filter = 'blur(1px)';
-  ctx.translate(stageW, 0);
-  ctx.scale(-1, 1);
+  if (mirrored) {
+    ctx.translate(stageW, 0);
+    ctx.scale(-1, 1);
+  }
   ctx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
   ctx.restore();
 }
@@ -278,7 +282,14 @@ export function render2DOverlay(
     draw2DGarment(ctx, width, pose, options);
   }
   if (options.drawChinOcclusion && options.videoEl) {
-    drawChinOcclusion(ctx, options.videoEl, width, height, pose);
+    drawChinOcclusion(
+      ctx,
+      options.videoEl,
+      width,
+      height,
+      pose,
+      options.mirrored !== false
+    );
   }
   if (options.drawSkeleton) {
     drawPoseSkeleton(ctx, pose, options.sleeveType);

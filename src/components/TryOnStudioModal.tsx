@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Sparkles,
   SplitSquareHorizontal,
+  SwitchCamera,
   Upload,
   Video,
   Wand2,
@@ -67,6 +68,7 @@ import { GarmentPreview } from './GarmentPreview';
 
 type StudioViewMode = 'live' | 'ai-photo' | 'original';
 type RenderMode = '3d' | '2d';
+type CameraFacingMode = 'user' | 'environment';
 
 interface TryOnStudioModalProps {
   products: Product[];
@@ -130,7 +132,9 @@ export function TryOnStudioModal({
   const activeResultUrlRef = useRef<string | null>(null);
 
   const [stream, setStream] = useState<MediaStream | null>(null);
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>('user');
   const [isStartingCamera, setIsStartingCamera] = useState(false);
+  const [isSwitchingCamera, setIsSwitchingCamera] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   // Studio display & tracking controls
@@ -216,6 +220,7 @@ export function TryOnStudioModal({
   const activeColorRef = useRef(activeColor);
   const activeSizeRef = useRef(activeSize);
   const fitProfileRef = useRef(fitProfile);
+  const facingModeRef = useRef<CameraFacingMode>(facingMode);
   const viewModeRef = useRef(viewMode);
   const custom3dModeRef = useRef(custom3dMode);
   const renderModeRef = useRef(renderMode);
@@ -263,6 +268,10 @@ export function TryOnStudioModal({
     activeProduct.imageUrl,
     activeProduct.preserveOriginalColor,
   ]);
+
+  useEffect(() => {
+    facingModeRef.current = facingMode;
+  }, [facingMode]);
 
   useEffect(() => {
     viewModeRef.current = viewMode;
@@ -355,56 +364,167 @@ export function TryOnStudioModal({
     }));
   }, []);
 
-  const startCamera = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError(
-        'Camera API is unavailable in this browser context. Open over localhost or HTTPS.'
-      );
-      return;
-    }
-
-    setIsStartingCamera(true);
-    setCameraError(null);
-    setTrackerError(null);
-
-    try {
-      let mediaStream: MediaStream;
+  const acquireCameraStream = useCallback(
+    async (
+      targetFacing: CameraFacingMode,
+      exact = false
+    ): Promise<MediaStream> => {
+      const facingConstraint = exact ? { exact: targetFacing } : targetFacing;
       try {
-        mediaStream = await navigator.mediaDevices.getUserMedia({
+        return await navigator.mediaDevices.getUserMedia({
           video: {
-            facingMode: 'user',
+            facingMode: facingConstraint,
             width: { ideal: 640 },
             height: { ideal: 480 },
             frameRate: { ideal: 30 },
           },
           audio: false,
         });
-      } catch {
-        mediaStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
+      } catch (err) {
+        if (
+          exact &&
+          err instanceof DOMException &&
+          (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')
+        ) {
+          throw err;
+        }
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: facingConstraint },
           audio: false,
         });
       }
-      streamRef.current = mediaStream;
-      setStream(mediaStream);
+    },
+    []
+  );
+
+  const startCamera = useCallback(
+    async (targetFacing: CameraFacingMode = 'user') => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError(
+          'Camera API is unavailable in this browser context. Open over localhost or HTTPS.'
+        );
+        return;
+      }
+
+      setIsStartingCamera(true);
+      setCameraError(null);
+      setTrackerError(null);
+
+      try {
+        const mediaStream = await acquireCameraStream(targetFacing, false);
+        facingModeRef.current = targetFacing;
+        setFacingMode(targetFacing);
+        streamRef.current = mediaStream;
+        setStream(mediaStream);
+      } catch (err) {
+        const message =
+          err instanceof DOMException && err.name === 'NotAllowedError'
+            ? 'Camera permission was denied. Please allow camera access in your browser bar and try again.'
+            : err instanceof DOMException && err.name === 'NotFoundError'
+              ? 'No webcam was detected on this device.'
+              : 'Unable to access camera. Check permissions or close other apps using the webcam.';
+        setCameraError(message);
+      } finally {
+        setIsStartingCamera(false);
+      }
+    },
+    [acquireCameraStream]
+  );
+
+  const switchCamera = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia || isSwitchingCamera) {
+      return;
+    }
+
+    const prevFacing = facingModeRef.current;
+    const nextFacing: CameraFacingMode =
+      prevFacing === 'user' ? 'environment' : 'user';
+    const prevDeviceId =
+      streamRef.current?.getVideoTracks()[0]?.getSettings?.().deviceId;
+
+    setIsSwitchingCamera(true);
+    setCameraError(null);
+    setTrackerError(null);
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+
+    try {
+      let nextStream: MediaStream | null = null;
+      let resolvedFacing: CameraFacingMode = nextFacing;
+
+      try {
+        nextStream = await acquireCameraStream(nextFacing, true);
+      } catch (err) {
+        // Fallback for multi-camera desktops whose USB webcams lack facingMode metadata
+        if (navigator.mediaDevices.enumerateDevices) {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+          if (videoInputs.length > 1) {
+            const curIdx = videoInputs.findIndex(
+              (d) => d.deviceId === prevDeviceId
+            );
+            const altDevice =
+              videoInputs[(curIdx + 1) % videoInputs.length] ?? videoInputs[0];
+            nextStream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                deviceId: { exact: altDevice.deviceId },
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+              },
+              audio: false,
+            });
+            resolvedFacing = /back|rear|environment/i.test(altDevice.label)
+              ? 'environment'
+              : 'user';
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
+
+      if (nextStream) {
+        facingModeRef.current = resolvedFacing;
+        setFacingMode(resolvedFacing);
+        streamRef.current = nextStream;
+        setStream(nextStream);
+      }
     } catch (err) {
+      // Recover previous camera stream so user is never left on a blank view
+      try {
+        const fallbackStream = await acquireCameraStream(prevFacing, false);
+        facingModeRef.current = prevFacing;
+        setFacingMode(prevFacing);
+        streamRef.current = fallbackStream;
+        setStream(fallbackStream);
+      } catch {
+        setStream(null);
+      }
+
       const message =
         err instanceof DOMException && err.name === 'NotAllowedError'
-          ? 'Camera permission was denied. Please allow camera access in your browser bar and try again.'
-          : err instanceof DOMException && err.name === 'NotFoundError'
-            ? 'No webcam was detected on this device.'
-            : 'Unable to access camera. Check permissions or close other apps using the webcam.';
+          ? 'Camera permission denied while switching lenses.'
+          : nextFacing === 'environment'
+            ? 'No rear camera found on this device. Keeping the front camera active.'
+            : 'Unable to switch to the front camera on this device.';
       setCameraError(message);
     } finally {
-      setIsStartingCamera(false);
+      setIsSwitchingCamera(false);
     }
-  }, []);
+  }, [acquireCameraStream, isSwitchingCamera]);
 
   useEffect(() => {
     let cancelled = false;
     Promise.resolve().then(() => {
       if (!cancelled && !streamRef.current) {
-        void startCamera();
+        void startCamera('user');
       }
     });
     return () => {
@@ -500,6 +620,7 @@ export function TryOnStudioModal({
           ) {
             lastVideoTime = videoEl.currentTime;
 
+            const mirrored = facingModeRef.current === 'user';
             const poseRes = detectPoseFrame(landmarker, videoEl, now);
             currentPose = smoother.update(
               poseRes.landmarks?.[0],
@@ -507,7 +628,8 @@ export function TryOnStudioModal({
               videoEl.videoHeight,
               stageW,
               stageH,
-              poseRes.worldLandmarks?.[0]
+              poseRes.worldLandmarks?.[0],
+              mirrored
             );
 
             const snapshot = tailorMachineRef.current.update(
@@ -567,6 +689,7 @@ export function TryOnStudioModal({
                   drawSkeleton: showSkeletonRef.current,
                   drawChinOcclusion: allowGarmentRender,
                   videoEl,
+                  mirrored,
                   garmentType: activeProductRef.current.category,
                   sleeveType: activeProductRef.current.sleeve_type,
                   colorHex: activeColorRef.current.hex,
@@ -599,6 +722,7 @@ export function TryOnStudioModal({
                   now,
                   {
                     enabled: allowGarmentRender,
+                    mirrored,
                     garmentType: activeProductRef.current.category,
                     sleeveType: activeProductRef.current.sleeve_type,
                     colorHex: activeColorRef.current.hex,
@@ -732,8 +856,10 @@ export function TryOnStudioModal({
     );
 
     ctx.save();
-    ctx.translate(targetW, 0);
-    ctx.scale(-1, 1);
+    if (facingModeRef.current === 'user') {
+      ctx.translate(targetW, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
     ctx.restore();
 
@@ -1036,8 +1162,10 @@ export function TryOnStudioModal({
         stageH
       );
       ctx.save();
-      ctx.translate(stageW, 0);
-      ctx.scale(-1, 1);
+      if (facingModeRef.current === 'user') {
+        ctx.translate(stageW, 0);
+        ctx.scale(-1, 1);
+      }
       ctx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
       ctx.restore();
 
@@ -1134,7 +1262,9 @@ export function TryOnStudioModal({
                     autoPlay
                     playsInline
                     muted
-                    className={`h-full w-full -scale-x-100 object-cover ${
+                    className={`h-full w-full object-cover ${
+                      facingMode === 'user' ? '-scale-x-100' : ''
+                    } ${
                       isStaticAiStage ||
                       (!custom3dMode && trackerStatus === 'ready')
                         ? 'pointer-events-none opacity-0'
@@ -1197,7 +1327,7 @@ export function TryOnStudioModal({
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                       <button
                         type="button"
-                        onClick={startCamera}
+                        onClick={() => void startCamera(facingMode)}
                         disabled={isStartingCamera}
                         className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-teal-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-60"
                       >
@@ -1709,6 +1839,20 @@ export function TryOnStudioModal({
                 )}
             </div>
 
+            {cameraError && stream && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs text-amber-200">
+                <span>{cameraError}</span>
+                <button
+                  type="button"
+                  onClick={() => setCameraError(null)}
+                  aria-label="Dismiss camera warning"
+                  className="shrink-0 cursor-pointer rounded p-0.5 text-amber-200/80 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Bottom Action Bar */}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
               <span className="inline-flex items-center gap-1.5">
@@ -1749,6 +1893,24 @@ export function TryOnStudioModal({
                     {viewMode === 'ai-photo' && aiResult
                       ? 'Download AI Look'
                       : 'Screenshot'}
+                  </button>
+                )}
+
+                {stream && (
+                  <button
+                    type="button"
+                    onClick={() => void switchCamera()}
+                    disabled={isSwitchingCamera || isStartingCamera}
+                    title={`Switch to ${facingMode === 'user' ? 'Back' : 'Front'} Camera`}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <SwitchCamera className="h-3.5 w-3.5" />
+                    <span>
+                      {isSwitchingCamera ? 'Switching...' : 'Switch Camera'}
+                    </span>
+                    <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">
+                      {facingMode === 'user' ? 'Front' : 'Back'}
+                    </span>
                   </button>
                 )}
 
@@ -2263,7 +2425,7 @@ export function TryOnStudioModal({
               {!stream && !capturedPersonUrl ? (
                 <button
                   type="button"
-                  onClick={startCamera}
+                  onClick={() => void startCamera(facingMode)}
                   disabled={isStartingCamera}
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-700 disabled:opacity-60"
                 >

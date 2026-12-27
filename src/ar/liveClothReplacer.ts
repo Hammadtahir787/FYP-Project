@@ -129,6 +129,7 @@ function distToSegmentSq(
 
 export interface LiveClothOptions {
   enabled: boolean;
+  mirrored?: boolean;
   garmentType: GarmentType;
   sleeveType: SleeveType;
   colorHex: string;
@@ -229,7 +230,8 @@ export class LiveClothReplacer {
   ): void {
     if (videoEl.readyState < 2 || videoEl.videoWidth <= 0) return;
 
-    // 1. Capture frame-locked mirrored video frame into 640x480
+    // 1. Capture frame-locked video frame (mirrored for front selfie cam) into 640x480
+    const mirrored = opts.mirrored !== false;
     const { drawW, drawH, offsetX, offsetY } = getObjectCoverRect(
       videoEl.videoWidth,
       videoEl.videoHeight,
@@ -239,8 +241,10 @@ export class LiveClothReplacer {
 
     this.origFrameCtx.save();
     this.origFrameCtx.clearRect(0, 0, OUT_W, OUT_H);
-    this.origFrameCtx.translate(OUT_W, 0);
-    this.origFrameCtx.scale(-1, 1);
+    if (mirrored) {
+      this.origFrameCtx.translate(OUT_W, 0);
+      this.origFrameCtx.scale(-1, 1);
+    }
     this.origFrameCtx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
     this.origFrameCtx.restore();
 

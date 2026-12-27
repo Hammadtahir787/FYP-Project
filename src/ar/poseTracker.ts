@@ -165,7 +165,8 @@ export function mapLandmarkToStage(
   videoW: number,
   videoH: number,
   stageW: number,
-  stageH: number
+  stageH: number,
+  mirrored = true
 ): Point2D {
   const { drawW, drawH, offsetX, offsetY } = getObjectCoverRect(
     videoW,
@@ -173,8 +174,9 @@ export function mapLandmarkToStage(
     stageW,
     stageH
   );
+  const normX = mirrored ? 1 - lm.x : lm.x;
   return {
-    x: offsetX + (1 - lm.x) * drawW,
+    x: offsetX + normX * drawW,
     y: offsetY + lm.y * drawH,
     visibility: lm.visibility ?? 1,
   };
@@ -346,7 +348,8 @@ export class PoseSmoother {
     videoH: number,
     stageW: number,
     stageH: number,
-    worldLandmarks?: RawLandmark[]
+    worldLandmarks?: RawLandmark[],
+    mirrored = true
   ): TrackedPose | null {
     if (!landmarks || landmarks.length < 25 || videoW <= 0 || videoH <= 0) {
       this.missedFrames += 1;
@@ -377,7 +380,7 @@ export class PoseSmoother {
     ): Point2D | null => {
       const lm = landmarks[idx];
       if (!lm || (lm.visibility ?? 0) < minVis) return null;
-      return mapLandmarkToStage(lm, videoW, videoH, stageW, stageH);
+      return mapLandmarkToStage(lm, videoW, videoH, stageW, stageH, mirrored);
     };
 
     const isLandmarkInFrame = (lm: RawLandmark | undefined, pt: Point2D): boolean => {
@@ -394,8 +397,22 @@ export class PoseSmoother {
       );
     };
 
-    const mapped11 = mapLandmarkToStage(lm11, videoW, videoH, stageW, stageH);
-    const mapped12 = mapLandmarkToStage(lm12, videoW, videoH, stageW, stageH);
+    const mapped11 = mapLandmarkToStage(
+      lm11,
+      videoW,
+      videoH,
+      stageW,
+      stageH,
+      mirrored
+    );
+    const mapped12 = mapLandmarkToStage(
+      lm12,
+      videoW,
+      videoH,
+      stageW,
+      stageH,
+      mirrored
+    );
 
     const leftIs11 = mapped11.x <= mapped12.x;
     const leftShoulder = leftIs11 ? mapped11 : mapped12;
@@ -432,8 +449,22 @@ export class PoseSmoother {
       (lm9.visibility ?? 0) >= 0.4 &&
       (lm10.visibility ?? 0) >= 0.4
     ) {
-      const mouthL = mapLandmarkToStage(lm9, videoW, videoH, stageW, stageH);
-      const mouthR = mapLandmarkToStage(lm10, videoW, videoH, stageW, stageH);
+      const mouthL = mapLandmarkToStage(
+        lm9,
+        videoW,
+        videoH,
+        stageW,
+        stageH,
+        mirrored
+      );
+      const mouthR = mapLandmarkToStage(
+        lm10,
+        videoW,
+        videoH,
+        stageW,
+        stageH,
+        mirrored
+      );
       const mouthCenterY = (mouthL.y + mouthR.y) / 2;
       const chinY = mouthCenterY + 0.48 * Math.max(0, mouthCenterY - nose.y);
       chinPoint = {
@@ -478,8 +509,22 @@ export class PoseSmoother {
     let hipsEstimated = false;
 
     if (hipsVisible) {
-      const mapped23 = mapLandmarkToStage(lm23, videoW, videoH, stageW, stageH);
-      const mapped24 = mapLandmarkToStage(lm24, videoW, videoH, stageW, stageH);
+      const mapped23 = mapLandmarkToStage(
+        lm23,
+        videoW,
+        videoH,
+        stageW,
+        stageH,
+        mirrored
+      );
+      const mapped24 = mapLandmarkToStage(
+        lm24,
+        videoW,
+        videoH,
+        stageW,
+        stageH,
+        mirrored
+      );
       leftHip = leftIs11 ? mapped23 : mapped24;
       rightHip = leftIs11 ? mapped24 : mapped23;
     } else {
@@ -529,16 +574,16 @@ export class PoseSmoother {
       (vis28 >= 0.55 && Boolean(mapped28) && isLandmarkInFrame(lm28, mapped28!));
 
     const mapped23ForGate = lm23
-      ? mapLandmarkToStage(lm23, videoW, videoH, stageW, stageH)
+      ? mapLandmarkToStage(lm23, videoW, videoH, stageW, stageH, mirrored)
       : null;
     const mapped24ForGate = lm24
-      ? mapLandmarkToStage(lm24, videoW, videoH, stageW, stageH)
+      ? mapLandmarkToStage(lm24, videoW, videoH, stageW, stageH, mirrored)
       : null;
     const mapped25ForGate = lm25
-      ? mapLandmarkToStage(lm25, videoW, videoH, stageW, stageH)
+      ? mapLandmarkToStage(lm25, videoW, videoH, stageW, stageH, mirrored)
       : null;
     const mapped26ForGate = lm26
-      ? mapLandmarkToStage(lm26, videoW, videoH, stageW, stageH)
+      ? mapLandmarkToStage(lm26, videoW, videoH, stageW, stageH, mirrored)
       : null;
 
     const rawInFrame = Boolean(

@@ -140,7 +140,7 @@ export function ProductDetailModal({
             <div
               onMouseMove={handleStageMouseMove}
               onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
-              className="relative flex min-h-[210px] items-center justify-center overflow-hidden rounded-2xl border border-[#252831] bg-gradient-to-b from-[#21242c] via-[#17191f] to-[#111317] p-4 sm:min-h-[300px] sm:p-6 lg:col-span-6"
+              className="relative flex min-h-[230px] items-center justify-center overflow-hidden rounded-2xl border border-[#252831] bg-gradient-to-b from-[#21242c] via-[#17191f] to-[#111317] px-4 pt-4 pb-12 sm:min-h-[300px] sm:px-6 sm:pt-6 sm:pb-12 lg:col-span-6"
             >
               <div
                 aria-hidden="true"
@@ -162,7 +162,7 @@ export function ProductDetailModal({
                 />
               </div>
 
-              <div className="pointer-events-none absolute bottom-3 left-3 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0e0f12]/80 px-3 py-1 text-[10px] tracking-widest text-[#c6b69b] uppercase backdrop-blur-md">
+              <div className="pointer-events-none absolute bottom-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0e0f12]/90 px-3 py-1 text-[10px] tracking-widest text-[#c6b69b] uppercase shadow-lg backdrop-blur-md">
                 <Sparkles className="h-3 w-3" />
                 Studio 3D Tilt View
               </div>
