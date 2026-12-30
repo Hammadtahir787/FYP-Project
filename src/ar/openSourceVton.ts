@@ -3,10 +3,35 @@ import { getPhotographicGarmentCanvas } from './garmentPhotoAssets';
 
 export type VtonProviderId =
   | 'auto'
+  | 'colab-gpu'
+  | 'fashn-vton'
   | 'idm-vton'
   | 'leffa'
+  | 'nymbo-vton'
   | 'qwen-lightning'
   | 'flux-kontext';
+
+export interface VtonGpuHealthResult {
+  ok: boolean;
+  model?: string;
+  gpu?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+export async function checkVtonGpuHealth(
+  gpuServerUrl: string
+): Promise<VtonGpuHealthResult> {
+  const resp = await fetch('/api/vton', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'health',
+      gpuServerUrl: gpuServerUrl.trim(),
+    }),
+  });
+  return (await resp.json()) as VtonGpuHealthResult;
+}
 
 export interface VtonProgress {
   stage: 'preparing' | 'connecting' | 'queued' | 'generating';
@@ -28,6 +53,7 @@ export interface VtonRequest {
   imageUrl?: string;
   preserveOriginalColor?: boolean;
   provider: VtonProviderId;
+  gpuServerUrl?: string;
   hfToken?: string;
   onProgress?: (progress: VtonProgress) => void;
   signal?: AbortSignal;
@@ -40,8 +66,9 @@ export interface VtonResult {
 }
 
 function prepare4x3DataUrl(personCanvas: HTMLCanvasElement): string {
-  const targetW = 768;
-  const targetH = 576;
+  // 1024x768 HD capture for crisp fabric weave, collar shadows & stitching in FASHN VTON v1.5
+  const targetW = 1024;
+  const targetH = 768;
   const out = document.createElement('canvas');
   out.width = targetW;
   out.height = targetH;
@@ -73,8 +100,7 @@ function preparePadded3x4DataUrl(personCanvas: HTMLCanvasElement): {
   const ctx = out.getContext('2d');
   if (!ctx) throw new Error('2D context unavailable.');
 
-  const aspect =
-    personCanvas.height / Math.max(1, personCanvas.width);
+  const aspect = personCanvas.height / Math.max(1, personCanvas.width);
   const isLandscape = personCanvas.width > personCanvas.height;
 
   if (aspect < 1.25) {
@@ -209,17 +235,7 @@ function cropTop4x3Image(
         resolve(dataUrl);
         return;
       }
-      ctx.drawImage(
-        img,
-        0,
-        0,
-        img.width,
-        targetH,
-        0,
-        0,
-        img.width,
-        targetH
-      );
+      ctx.drawImage(img, 0, 0, img.width, targetH, 0, 0, img.width, targetH);
       canvas.toBlob(
         (blob) => {
           if (blob) resolve(URL.createObjectURL(blob));
@@ -264,19 +280,31 @@ export async function runOpenSourceVton(
   const editPrompt = buildEditPrompt(req);
   const garmentDescription = `${req.colorName} ${req.fabric} ${req.garmentName}, ${req.fit}, upper body clothing`;
 
-  const activeLabel =
-    req.provider === 'qwen-lightning'
-      ? 'Qwen-Image-Edit Lightning'
-      : req.provider === 'flux-kontext'
-        ? 'FLUX.1 Kontext [dev]'
-        : req.provider === 'leffa'
-          ? 'Leffa (CVPR 2025)'
-          : 'IDM-VTON (ECCV 2024)';
+  const trimmedGpuUrl = req.gpuServerUrl?.trim() || undefined;
+  const isColabActive =
+    req.provider === 'colab-gpu' ||
+    (req.provider === 'auto' && Boolean(trimmedGpuUrl));
+
+  const activeLabel = isColabActive
+    ? 'Colab T4 GPU (FASHN v1.5)'
+    : req.provider === 'fashn-vton' || req.provider === 'auto'
+      ? 'FASHN VTON v1.5 (Apache-2.0)'
+      : req.provider === 'nymbo-vton'
+        ? 'IDM-VTON Mirror (ZeroGPU)'
+        : req.provider === 'qwen-lightning'
+          ? 'Qwen-Image-Edit Lightning'
+          : req.provider === 'flux-kontext'
+            ? 'FLUX.1 Kontext [dev]'
+            : req.provider === 'leffa'
+              ? 'Leffa (CVPR 2025)'
+              : 'IDM-VTON (ECCV 2024)';
 
   req.onProgress?.({
     stage: 'generating',
     modelLabel: activeLabel,
-    message: `Running ${activeLabel} via IPv4 proxy (~15–25s)...`,
+    message: isColabActive
+      ? 'Generating 1024×768 photorealistic try-on on your Colab T4 GPU (~4–8s)...'
+      : `Running ${activeLabel} via IPv4 proxy (~15–25s)...`,
   });
 
   const response = await fetch('/api/vton', {
@@ -284,6 +312,7 @@ export async function runOpenSourceVton(
     headers: { 'Content-Type': 'application/json' },
     signal: req.signal,
     body: JSON.stringify({
+      action: 'tryon',
       person4x3Base64,
       personPadded3x4Base64: padded.dataUrl,
       isLandscapeWebcam: padded.isLandscape,
@@ -291,6 +320,7 @@ export async function runOpenSourceVton(
       editPrompt,
       garmentDescription,
       provider: req.provider,
+      gpuServerUrl: trimmedGpuUrl,
       hfToken: req.hfToken?.trim() || undefined,
     }),
   });

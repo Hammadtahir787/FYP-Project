@@ -155,8 +155,8 @@ function buildVolumetricShellGeometry(isBack: boolean): THREE.PlaneGeometry {
       waistTaper +
       drapeRipple;
 
-    // Back shell wraps behind the body to form a closed 3D garment volume
-    const vz = isBack ? frontZ * 0.88 - 0.01 : frontZ;
+    // Back shell wraps behind the body at positive local Z (rotated 180° on backMesh => strictly <= -0.02)
+    const vz = isBack ? Math.max(0.02, frontZ * 0.88 + 0.02) : Math.max(0.02, frontZ + 0.02);
     pos.setZ(i, vz);
 
     restPositions[i * 3] = vx;

@@ -27,6 +27,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  extractAiGarmentLayer,
+  type BakedAiGarmentLayer,
+  type FallbackNormPose,
+} from '../ar/aiGarmentExtractor';
+import {
   buildDroppedTryOnProduct,
   processDataUrlBackground,
   resolveDataTransferToDataUrl,
@@ -36,14 +41,17 @@ import { preloadGarmentPhotos } from '../ar/garmentPhotoAssets';
 import {
   getVideoClothSegmenter,
   LiveClothReplacer,
+  VideoConfidenceMaskTracker,
 } from '../ar/liveClothReplacer';
 import {
+  checkVtonGpuHealth,
   runOpenSourceVton,
+  type VtonGpuHealthResult,
   type VtonProgress,
   type VtonProviderId,
   type VtonResult,
 } from '../ar/openSourceVton';
-import { render2DOverlay } from '../ar/overlay2d';
+import { drawPoseSkeleton, render2DOverlay } from '../ar/overlay2d';
 import {
   detectPoseFrame,
   getObjectCoverRect,
@@ -68,13 +76,19 @@ import {
   SmartTailorStateMachine,
   type TailorMachineSnapshot,
 } from '../ar/smartTailor';
-import { ThreeGarmentScene } from '../ar/threeGarmentScene';
+import {
+  ThreeGarmentScene,
+  type LiveGarmentEngine,
+} from '../ar/threeGarmentScene';
 import type { ColorOption, Product } from '../types/product';
 import { GarmentPreview } from './GarmentPreview';
 
 type StudioViewMode = 'live' | 'ai-photo' | 'original';
+type StudioLiveEngine = 'main-webgl2' | LiveGarmentEngine;
 type RenderMode = '3d' | '2d';
 type CameraFacingMode = 'user' | 'environment';
+
+const GPU_SERVER_STORAGE_KEY = 'vton_gpu_server_url';
 
 interface TryOnStudioModalProps {
   products: Product[];
@@ -132,8 +146,11 @@ export function TryOnStudioModal({
     height: 480,
   });
 
-  // Captured clean person frame for optional HD AI Photo
+  // Captured clean person frame & AI-baked live garment cache
   const capturedPersonCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const latestNormPoseRef = useRef<FallbackNormPose | undefined>(undefined);
+  const capturedNormPoseRef = useRef<FallbackNormPose | undefined>(undefined);
+  const bakedAiCacheRef = useRef<Map<string, BakedAiGarmentLayer>>(new Map());
   const vtonAbortRef = useRef<AbortController | null>(null);
   const activeResultUrlRef = useRef<string | null>(null);
 
@@ -145,6 +162,7 @@ export function TryOnStudioModal({
 
   // Studio display & tracking controls
   const [viewMode, setViewMode] = useState<StudioViewMode>('live');
+  const [liveEngine, setLiveEngine] = useState<StudioLiveEngine>('main-webgl2');
   const [custom3dMode, setCustom3dMode] = useState(false);
   const [renderMode, setRenderMode] = useState<RenderMode>('3d');
   const [showSkeleton, setShowSkeleton] = useState(false);
@@ -153,14 +171,25 @@ export function TryOnStudioModal({
   const [heightCm, setHeightCm] = useState(DEFAULT_USER_HEIGHT_CM);
   const [tailorFitMode, setTailorFitMode] = useState<TailorFitMode>('tailored');
   const [tailorSlipCopied, setTailorSlipCopied] = useState(false);
+  const [camResLabel, setCamResLabel] = useState<string>('HD');
 
   // Custom GLB state
   const [customGlbName, setCustomGlbName] = useState<string | null>(null);
   const [tintCustomGlb, setTintCustomGlb] = useState(false);
   const [glbError, setGlbError] = useState<string | null>(null);
 
-  // Optional HD Diffusion AI Photo state
+  // Optional HD Diffusion AI Photo & Free Colab T4 GPU Server state
   const [vtonProvider, setVtonProvider] = useState<VtonProviderId>('auto');
+  const [gpuServerUrl, setGpuServerUrl] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(GPU_SERVER_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [gpuHealth, setGpuHealth] = useState<VtonGpuHealthResult | null>(null);
+  const [isCheckingGpu, setIsCheckingGpu] = useState(false);
+  const [autoStreamAi, setAutoStreamAi] = useState(false);
   const [hfToken, setHfToken] = useState<string>(() => {
     try {
       return window.localStorage.getItem(HF_TOKEN_STORAGE_KEY) ?? '';
@@ -177,6 +206,9 @@ export function TryOnStudioModal({
   const [aiResult, setAiResult] = useState<VtonResult | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [lastAiGarmentKey, setLastAiGarmentKey] = useState<string | null>(null);
+  const [activeBakedAiKey, setActiveBakedAiKey] = useState<string | null>(null);
+  const [isBakingAiLive, setIsBakingAiLive] = useState(false);
+  const [bakedAiKeys, setBakedAiKeys] = useState<Set<string>>(() => new Set());
 
   // Tracking telemetry state
   const [trackerStatus, setTrackerStatus] = useState<
@@ -272,6 +304,7 @@ export function TryOnStudioModal({
   const fitProfileRef = useRef(fitProfile);
   const facingModeRef = useRef<CameraFacingMode>(facingMode);
   const viewModeRef = useRef(viewMode);
+  const liveEngineRef = useRef<StudioLiveEngine>(liveEngine);
   const custom3dModeRef = useRef(custom3dMode);
   const renderModeRef = useRef(renderMode);
   const showSkeletonRef = useRef(showSkeleton);
@@ -291,14 +324,29 @@ export function TryOnStudioModal({
     activeColorRef.current = activeColor;
     activeSizeRef.current = activeSize;
     fitProfileRef.current = fitProfile;
-    threeSceneRef.current?.setBuiltInGarment(
-      activeProduct.category,
-      activeColor.hex,
-      false,
-      activeProduct.imageUrl,
-      Boolean(activeProduct.preserveOriginalColor)
-    );
-  }, [activeProduct, activeColor, activeSize, fitProfile]);
+
+    const scene = threeSceneRef.current;
+    if (!scene || custom3dMode) return;
+
+    const key = `${activeProduct.id}:${activeColor.hex}`;
+    const cachedBaked = bakedAiCacheRef.current.get(key);
+    if (cachedBaked && liveEngine !== 'main-webgl2') {
+      scene.setBakedAiGarment(cachedBaked);
+      setActiveBakedAiKey(key);
+    } else {
+      if (scene.hasBakedAiGarment()) {
+        scene.clearBakedAiGarment(activeProduct.category, activeColor.hex);
+      }
+      scene.setBuiltInGarment(
+        activeProduct.category,
+        activeColor.hex,
+        false,
+        activeProduct.imageUrl,
+        Boolean(activeProduct.preserveOriginalColor)
+      );
+      setActiveBakedAiKey(null);
+    }
+  }, [activeProduct, activeColor, activeSize, fitProfile, custom3dMode, liveEngine]);
 
   useEffect(() => {
     productsRef.current = products;
@@ -306,6 +354,7 @@ export function TryOnStudioModal({
   }, [products, onSelectSize]);
 
   useEffect(() => {
+    if (threeSceneRef.current?.hasBakedAiGarment()) return;
     threeSceneRef.current?.setColor(
       activeColor.hex,
       tintCustomGlb,
@@ -369,6 +418,25 @@ export function TryOnStudioModal({
   }, [hfToken]);
 
   useEffect(() => {
+    try {
+      if (gpuServerUrl.trim()) {
+        window.localStorage.setItem(GPU_SERVER_STORAGE_KEY, gpuServerUrl.trim());
+      } else {
+        window.localStorage.removeItem(GPU_SERVER_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [gpuServerUrl]);
+
+  useEffect(() => {
+    liveEngineRef.current = liveEngine;
+    if (liveEngine === 'rigged3d' || liveEngine === 'photo2d') {
+      threeSceneRef.current?.setLiveEngine(liveEngine);
+    }
+  }, [liveEngine]);
+
+  useEffect(() => {
     if (!isGeneratingAi) return;
     const id = window.setInterval(() => {
       setAiElapsedSec((s) => s + 1);
@@ -429,8 +497,8 @@ export function TryOnStudioModal({
         return await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: facingConstraint,
-            width: { ideal: 640 },
-            height: { ideal: 480 },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
             frameRate: { ideal: 30 },
           },
           audio: false,
@@ -608,6 +676,12 @@ export function TryOnStudioModal({
 
     const scene = new ThreeGarmentScene(threeCanvas);
     threeSceneRef.current = scene;
+    if (
+      liveEngineRef.current === 'rigged3d' ||
+      liveEngineRef.current === 'photo2d'
+    ) {
+      scene.setLiveEngine(liveEngineRef.current);
+    }
     scene.setBuiltInGarment(
       activeProductRef.current.category,
       activeColorRef.current.hex,
@@ -617,6 +691,9 @@ export function TryOnStudioModal({
     );
 
     const clothReplacer = new LiveClothReplacer();
+    const maskTracker = new VideoConfidenceMaskTracker();
+    const lockedFrameCanvas = document.createElement('canvas');
+    const lockedFrameCtx = lockedFrameCanvas.getContext('2d');
 
     const syncStageSize = () => {
       const rect = stageEl.getBoundingClientRect();
@@ -676,16 +753,53 @@ export function TryOnStudioModal({
             lastVideoTime = videoEl.currentTime;
 
             const mirrored = facingModeRef.current === 'user';
-            const poseRes = detectPoseFrame(landmarker, videoEl, now);
+            const useThreePhotometric =
+              liveEngineRef.current === 'rigged3d' ||
+              liveEngineRef.current === 'photo2d';
+
+            let frameSource: HTMLVideoElement | HTMLCanvasElement = videoEl;
+            let frameW = videoEl.videoWidth;
+            let frameH = videoEl.videoHeight;
+            if (useThreePhotometric && !custom3dModeRef.current && lockedFrameCtx) {
+              const snapW = Math.min(640, videoEl.videoWidth);
+              const snapH = Math.max(
+                1,
+                Math.round((videoEl.videoHeight * snapW) / videoEl.videoWidth)
+              );
+              if (
+                lockedFrameCanvas.width !== snapW ||
+                lockedFrameCanvas.height !== snapH
+              ) {
+                lockedFrameCanvas.width = snapW;
+                lockedFrameCanvas.height = snapH;
+              }
+              lockedFrameCtx.drawImage(videoEl, 0, 0, snapW, snapH);
+              frameSource = lockedFrameCanvas;
+              frameW = snapW;
+              frameH = snapH;
+            }
+
+            const poseRes = detectPoseFrame(landmarker, frameSource, now);
             currentPose = smoother.update(
               poseRes.landmarks?.[0],
-              videoEl.videoWidth,
-              videoEl.videoHeight,
+              frameW,
+              frameH,
               stageW,
               stageH,
               poseRes.worldLandmarks?.[0],
               mirrored
             );
+
+            if (currentPose?.detected) {
+              latestNormPoseRef.current = {
+                uAnchor: currentPose.neckAnchor.x / Math.max(1, stageW),
+                vAnchor: currentPose.neckAnchor.y / Math.max(1, stageH),
+                shoulderWidthNorm:
+                  currentPose.shoulderWidth / Math.max(1, stageW),
+                rollAngle: currentPose.rollAngle,
+                yawAngle: currentPose.yawAngle,
+              };
+            }
 
             const snapshot = tailorMachineRef.current.update(
               currentPose,
@@ -776,8 +890,52 @@ export function TryOnStudioModal({
                   yOffsetPx: yOff,
                 });
               }
+            } else if (
+              liveEngineRef.current === 'rigged3d' ||
+              liveEngineRef.current === 'photo2d'
+            ) {
+              // Single-context GPU WebGL 3D Rigged (360°) / Photometric Cloth Blend locked to same frame
+              const maskFrame = allowGarmentRender
+                ? maskTracker.update(
+                    frameSource,
+                    segmenter,
+                    now,
+                    mirrored,
+                    currentPose?.motionPx ?? 0
+                  )
+                : null;
+
+              scene.renderPhotometricFrame(
+                frameSource,
+                currentPose,
+                {
+                  visible: allowGarmentRender,
+                  scaleAdjust: sAdj,
+                  yOffsetPx: yOff,
+                  sleeveType: activeProductRef.current.sleeve_type,
+                  fitProfile: activeFitProfile,
+                },
+                {
+                  enabled: allowGarmentRender,
+                  mirrored,
+                  sleeveType: activeProductRef.current.sleeve_type,
+                  maskFrame,
+                }
+              );
+
+              const ctx2d = overlayCanvas.getContext('2d');
+              if (ctx2d) {
+                ctx2d.clearRect(0, 0, stageW, stageH);
+                if (showSkeletonRef.current && currentPose?.detected) {
+                  drawPoseSkeleton(
+                    ctx2d,
+                    currentPose,
+                    activeProductRef.current.sleeve_type
+                  );
+                }
+              }
             } else {
-              // Exact Landmark-Pinned Subdivided Articulated Mesh + Skin-Only Occlusion
+              // origin/main default: WebGL2 8×8 Articulated Mesh + Skin-Only Occlusion
               const liveCtx = liveCanvas.getContext('2d');
               if (liveCtx) {
                 clothReplacer.processAndRender(
@@ -974,7 +1132,7 @@ export function TryOnStudioModal({
     const { width: stageW, height: stageH } = stageSizeRef.current;
     const safeStageW = Math.max(1, stageW);
     const safeStageH = Math.max(1, stageH);
-    const targetW = Math.min(960, Math.max(640, safeStageW));
+    const targetW = Math.min(1024, Math.max(640, safeStageW));
     const targetH = Math.round((targetW * safeStageH) / safeStageW);
 
     const out = document.createElement('canvas');
@@ -1023,6 +1181,7 @@ export function TryOnStudioModal({
       setViewMode('ai-photo');
 
       const requestedKey = `${targetProduct.id}:${targetColor.hex}`;
+      capturedNormPoseRef.current = latestNormPoseRef.current;
       setAiProgress({
         stage: 'preparing',
         modelLabel: 'Open-Source HD AI',
@@ -1042,6 +1201,7 @@ export function TryOnStudioModal({
           imageUrl: targetProduct.imageUrl,
           preserveOriginalColor: targetProduct.preserveOriginalColor,
           provider: vtonProvider,
+          gpuServerUrl: gpuServerUrl.trim() || undefined,
           hfToken,
           signal: controller.signal,
           onProgress: (progress) => setAiProgress(progress),
@@ -1053,6 +1213,26 @@ export function TryOnStudioModal({
         activeResultUrlRef.current = result.imageUrl;
         setAiResult(result);
         setLastAiGarmentKey(requestedKey);
+
+        // Extract synthesized garment in background for optional AI-Baked Live Try-On
+        const poseSnapshot = capturedNormPoseRef.current;
+        setIsBakingAiLive(true);
+        extractAiGarmentLayer(result.imageUrl, poseSnapshot)
+          .then((layer) => {
+            if (controller.signal.aborted) return;
+            bakedAiCacheRef.current.set(requestedKey, layer);
+            setBakedAiKeys((prev) => {
+              const next = new Set(prev);
+              next.add(requestedKey);
+              return next;
+            });
+          })
+          .catch(() => {
+            // Optional background bake; static HD AI photo remains available.
+          })
+          .finally(() => {
+            setIsBakingAiLive(false);
+          });
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
@@ -1069,12 +1249,97 @@ export function TryOnStudioModal({
     },
     [
       activeProduct,
+      gpuServerUrl,
       hfToken,
       revokeActiveResultUrl,
       selectedColors,
       vtonProvider,
     ]
   );
+
+  const handleTestGpuConnection = useCallback(async () => {
+    const trimmed = gpuServerUrl.trim();
+    if (!trimmed) {
+      setGpuHealth({
+        ok: false,
+        error: 'Paste your Colab trycloudflare.com URL first.',
+      });
+      return;
+    }
+    setIsCheckingGpu(true);
+    try {
+      const res = await checkVtonGpuHealth(trimmed);
+      setGpuHealth(res);
+      if (res.ok) {
+        setVtonProvider('colab-gpu');
+      }
+    } catch (err) {
+      setGpuHealth({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Health check failed.',
+      });
+    } finally {
+      setIsCheckingGpu(false);
+    }
+  }, [gpuServerUrl]);
+
+  const handleWearAiLive = useCallback(() => {
+    const cached = bakedAiCacheRef.current.get(currentGarmentKey);
+    const scene = threeSceneRef.current;
+    if (!cached || !scene) return;
+    setCustom3dMode(false);
+    setLiveEngine('photo2d');
+    setRenderMode('3d');
+    scene.setBakedAiGarment(cached);
+    setActiveBakedAiKey(currentGarmentKey);
+    setViewMode('live');
+  }, [currentGarmentKey]);
+
+  const handleResetBakedAiLive = useCallback(() => {
+    const scene = threeSceneRef.current;
+    if (scene) {
+      scene.clearBakedAiGarment(activeProduct.category, activeColor.hex);
+      scene.setBuiltInGarment(
+        activeProduct.category,
+        activeColor.hex,
+        false,
+        activeProduct.imageUrl,
+        Boolean(activeProduct.preserveOriginalColor)
+      );
+    }
+    setActiveBakedAiKey(null);
+  }, [activeColor.hex, activeProduct]);
+
+  useEffect(() => {
+    if (
+      !autoStreamAi ||
+      !stream ||
+      !gpuServerUrl.trim() ||
+      viewMode !== 'ai-photo' ||
+      isGeneratingAi ||
+      Boolean(aiError)
+    ) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      const fresh = captureCleanWebcamCanvas();
+      if (fresh) {
+        capturedPersonCanvasRef.current = fresh;
+        setCapturedPersonUrl(fresh.toDataURL('image/jpeg', 0.92));
+        void executeAiTryOn(fresh);
+      }
+    }, 1500);
+    return () => window.clearTimeout(id);
+  }, [
+    aiError,
+    autoStreamAi,
+    captureCleanWebcamCanvas,
+    executeAiTryOn,
+    gpuServerUrl,
+    isGeneratingAi,
+    stream,
+    viewMode,
+  ]);
 
   const handleGenerateAiPhoto = useCallback(async () => {
     let personCanvas = capturedPersonCanvasRef.current;
@@ -1280,8 +1545,13 @@ export function TryOnStudioModal({
     const ctx = out.getContext('2d');
     if (!ctx) return;
 
-    if (!custom3dMode && liveCompositeCanvasRef.current) {
+    if (!custom3dMode && liveEngine === 'main-webgl2' && liveCompositeCanvasRef.current) {
       ctx.drawImage(liveCompositeCanvasRef.current, 0, 0, stageW, stageH);
+    } else if (!custom3dMode && threeCanvasRef.current) {
+      ctx.drawImage(threeCanvasRef.current, 0, 0, stageW, stageH);
+      if (showSkeleton && overlay2dCanvasRef.current) {
+        ctx.drawImage(overlay2dCanvasRef.current, 0, 0, stageW, stageH);
+      }
     } else {
       const videoEl = videoRef.current;
       const threeCanvas = threeCanvasRef.current;
@@ -1397,6 +1667,12 @@ export function TryOnStudioModal({
                     autoPlay
                     playsInline
                     muted
+                    onLoadedMetadata={(e) => {
+                      const h = e.currentTarget.videoHeight;
+                      setCamResLabel(
+                        h >= 1000 ? '1080p' : h >= 700 ? '720p' : '480p'
+                      );
+                    }}
                     className={`h-full w-full object-cover ${
                       facingMode === 'user' ? '-scale-x-100' : ''
                     } ${
@@ -1407,29 +1683,40 @@ export function TryOnStudioModal({
                     }`}
                   />
 
-                  {/* Synchronized frame-locked live clothing replacement canvas */}
+                  {/* origin/main default: WebGL2 8×8 Articulated Mesh canvas */}
                   <canvas
                     ref={liveCompositeCanvasRef}
                     className={`pointer-events-none absolute inset-0 h-full w-full object-cover ${
                       isStaticAiStage ||
                       custom3dMode ||
+                      liveEngine !== 'main-webgl2' ||
                       trackerStatus !== 'ready'
                         ? 'hidden'
                         : ''
                     }`}
                   />
 
-                  {/* Optional Custom 3D .glb canvases */}
+                  {/* WebGL 3D Rigged (360°) / Photo Blend / Custom 3D .glb canvas */}
                   <canvas
                     ref={threeCanvasRef}
                     className={`pointer-events-none absolute inset-0 h-full w-full ${
-                      isStaticAiStage || !custom3dMode ? 'hidden' : ''
+                      isStaticAiStage ||
+                      (!custom3dMode &&
+                        (liveEngine === 'main-webgl2' ||
+                          trackerStatus !== 'ready')) ||
+                      (custom3dMode && renderMode !== '3d')
+                        ? 'hidden'
+                        : ''
                     }`}
                   />
                   <canvas
                     ref={overlay2dCanvasRef}
                     className={`pointer-events-none absolute inset-0 h-full w-full ${
-                      isStaticAiStage || !custom3dMode ? 'hidden' : ''
+                      isStaticAiStage ||
+                      (!custom3dMode &&
+                        (liveEngine === 'main-webgl2' || !showSkeleton))
+                        ? 'hidden'
+                        : ''
                     }`}
                   />
                 </>
@@ -1636,9 +1923,34 @@ export function TryOnStudioModal({
                           ) : (
                             <EyeOff className="h-3.5 w-3.5" />
                           )}
-                          <span>Landmarks: {showSkeleton ? 'ON' : 'OFF'}</span>
+                          <span>AR HUD: {showSkeleton ? 'ON' : 'OFF'}</span>
                         </button>
                       )}
+
+                      {viewMode === 'ai-photo' &&
+                        stream &&
+                        gpuServerUrl.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setAutoStreamAi((v) => !v)}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow backdrop-blur-md transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                              autoStreamAi
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-slate-900/85 text-slate-200 ring-1 ring-white/20 hover:bg-slate-800'
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                autoStreamAi
+                                  ? 'animate-pulse bg-slate-950'
+                                  : 'bg-emerald-400'
+                              }`}
+                            />
+                            <span>
+                              Auto-Stream AI: {autoStreamAi ? 'ON' : 'OFF'}
+                            </span>
+                          </button>
+                        )}
                     </div>
                   )}
 
@@ -1683,7 +1995,7 @@ export function TryOnStudioModal({
                                     ? `Measurement Locked · ${fps} FPS`
                                     : `Scanning ${Math.round(tailorSnapshot.scanProgress * 100)}% · ${fps} FPS`
                                   : poseDetected
-                                    ? `Live Try-On · ${fps} FPS`
+                                    ? `LIVE ${camResLabel} · ${fps} FPS`
                                     : `Live Active · ${fps} FPS`}
                     </div>
                   )}
@@ -1882,18 +2194,41 @@ export function TryOnStudioModal({
                 </div>
               )}
 
-              {garmentChangedSinceLastAi && !aiError && (
-                <div className="absolute right-3 bottom-3">
-                  <button
-                    type="button"
-                    onClick={handleGenerateAiPhoto}
-                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-teal-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-xl transition hover:bg-teal-400"
-                  >
-                    <Wand2 className="h-3.5 w-3.5" />
-                    Render {activeColor.name} {activeProduct.categoryLabel} in HD AI
-                  </button>
-                </div>
-              )}
+              {viewMode === 'ai-photo' &&
+                aiResult &&
+                !isGeneratingAi &&
+                !aiError && (
+                  <div className="absolute right-3 bottom-3 flex flex-wrap items-center justify-end gap-2">
+                    {stream &&
+                      !garmentChangedSinceLastAi &&
+                      (bakedAiKeys.has(currentGarmentKey) ? (
+                        <button
+                          type="button"
+                          onClick={handleWearAiLive}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-xl transition hover:from-emerald-300 hover:to-teal-300"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Wear AI Shirt Live
+                        </button>
+                      ) : isBakingAiLive ? (
+                        <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-950/85 px-3 py-2 text-xs font-semibold text-teal-200 ring-1 ring-white/15 backdrop-blur-md">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Preparing Live Layer...
+                        </div>
+                      ) : null)}
+
+                    {garmentChangedSinceLastAi && (
+                      <button
+                        type="button"
+                        onClick={handleGenerateAiPhoto}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-teal-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-xl transition hover:bg-teal-400"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                        Render {activeColor.name} {activeProduct.categoryLabel} in HD AI
+                      </button>
+                    )}
+                  </div>
+                )}
 
               {/* Bottom-left Applied Garment HUD Pill (desktop overlay; rendered cleanly below stage on phones) */}
               <div className="pointer-events-none hidden items-center gap-2.5 rounded-xl bg-slate-950/80 px-3 py-2 text-xs text-white ring-1 ring-white/15 backdrop-blur-md sm:absolute sm:bottom-3 sm:left-3 sm:flex">
@@ -1933,9 +2268,25 @@ export function TryOnStudioModal({
                         ? 'Original Feed'
                         : custom3dMode
                           ? 'Custom 3D Mesh'
-                          : renderMode === '3d'
-                            ? '3D Volumetric AR'
-                            : '2D Articulated Warp'}
+                          : activeBakedAiKey === currentGarmentKey
+                            ? 'AI-Baked Live'
+                            : liveEngine === 'main-webgl2'
+                              ? 'WebGL2 8×8 Live'
+                              : liveEngine === 'rigged3d' &&
+                                  !activeProduct.preserveOriginalColor
+                                ? '3D Rigged (360°)'
+                                : 'Photo Blend'}
+                    {activeBakedAiKey === currentGarmentKey &&
+                      viewMode === 'live' &&
+                      !custom3dMode && (
+                        <button
+                          type="button"
+                          onClick={handleResetBakedAiLive}
+                          className="pointer-events-auto ml-2 inline-flex cursor-pointer items-center rounded-full bg-emerald-500/25 px-2 py-0.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/50 hover:bg-emerald-500/35"
+                        >
+                          Reset
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>
@@ -2266,12 +2617,39 @@ export function TryOnStudioModal({
                 </label>
               </div>
 
-              {/* Open-Source HD AI Diffusion Settings */}
+              {/* Live Engine Switcher */}
+              <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-2.5 text-[11px]">
+                <div className="font-semibold text-slate-800">Live Engine</div>
+                <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5 font-semibold">
+                  {(
+                    [
+                      { id: 'main-webgl2', label: 'WebGL2 8×8' },
+                      { id: 'rigged3d', label: '3D Rigged' },
+                      { id: 'photo2d', label: 'Photo Blend' },
+                    ] as const
+                  ).map((eng) => (
+                    <button
+                      key={eng.id}
+                      type="button"
+                      onClick={() => setLiveEngine(eng.id)}
+                      className={`cursor-pointer rounded-md px-1.5 py-1 text-[10px] transition ${
+                        liveEngine === eng.id
+                          ? 'bg-teal-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {eng.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Open-Source HD AI Diffusion & Free Colab T4 GPU Server Settings */}
               <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-950">
                     <Wand2 className="h-3.5 w-3.5 text-emerald-700" />
-                    HD AI Photo Snapshot
+                    HD AI Try-On (Colab / HF)
                   </span>
                   <button
                     type="button"
@@ -2287,6 +2665,66 @@ export function TryOnStudioModal({
                   </button>
                 </div>
 
+                {/* Free Google Colab T4 GPU Server */}
+                <div className="space-y-1.5 rounded-lg border border-emerald-200/80 bg-white/80 p-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-emerald-950">
+                      Colab T4 GPU Server (Free)
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 font-semibold ${
+                        gpuHealth?.ok
+                          ? 'text-emerald-700'
+                          : gpuHealth
+                            ? 'text-rose-600'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          gpuHealth?.ok
+                            ? 'bg-emerald-500'
+                            : gpuHealth
+                              ? 'bg-rose-500'
+                              : 'bg-slate-300'
+                        }`}
+                      />
+                      {gpuHealth?.ok
+                        ? `${gpuHealth.gpu ?? 'GPU'} (${gpuHealth.latencyMs ?? 0}ms)`
+                        : gpuHealth
+                          ? 'Offline'
+                          : 'Not connected'}
+                    </span>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="url"
+                      value={gpuServerUrl}
+                      onChange={(e) => {
+                        setGpuServerUrl(e.target.value);
+                        setGpuHealth(null);
+                      }}
+                      placeholder="https://xxxx.trycloudflare.com"
+                      className="min-w-0 flex-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[11px] text-slate-900 placeholder-slate-400 focus:border-emerald-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleTestGpuConnection()}
+                      disabled={isCheckingGpu}
+                      className="shrink-0 cursor-pointer rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60"
+                    >
+                      {isCheckingGpu ? '...' : 'Connect'}
+                    </button>
+                  </div>
+                  {gpuHealth && !gpuHealth.ok && gpuHealth.error && (
+                    <p className="text-[10px] text-rose-600">{gpuHealth.error}</p>
+                  )}
+                  <p className="text-[10px] leading-snug text-slate-600">
+                    Open <code>colab/FASHN_VTON_Colab_Server.ipynb</code> on free
+                    Colab T4 GPU, run all, and paste the tunnel URL above.
+                  </p>
+                </div>
+
                 <label className="block text-[11px] text-emerald-900">
                   <span className="font-medium">Open-Source Model</span>
                   <select
@@ -2297,10 +2735,19 @@ export function TryOnStudioModal({
                     className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
                   >
                     <option value="auto">
-                      Auto (IDM-VTON · Leffa w/ HF Priority)
+                      Auto (Colab GPU → FASHN v1.5 → IDM-VTON)
                     </option>
-                    <option value="idm-vton">IDM-VTON (ECCV 2024 · No Token)</option>
-                    <option value="leffa">Leffa (CVPR 2025 SOTA)</option>
+                    <option value="colab-gpu">
+                      Colab T4 GPU · FASHN v1.5 (Fastest, Best)
+                    </option>
+                    <option value="fashn-vton">
+                      FASHN VTON v1.5 (Apache-2.0 · Best Blend)
+                    </option>
+                    <option value="idm-vton">IDM-VTON (ECCV 2024 · Free)</option>
+                    <option value="leffa">Leffa (CVPR 2025 · MIT)</option>
+                    <option value="nymbo-vton">
+                      IDM-VTON Mirror (ZeroGPU Backup)
+                    </option>
                     <option value="qwen-lightning">
                       Qwen-Image-Edit Lightning (HF Token)
                     </option>

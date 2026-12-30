@@ -65,39 +65,65 @@ export function getServerHfToken(): string {
   );
 }
 
+function normalizeGpuServerUrl(raw?: string): string | null {
+  const cwd = process.cwd();
+  const fromEnv =
+    (process.env.VTON_GPU_SERVER_URL || '').trim() ||
+    readEnvFileVar(path.resolve(cwd, '.env.local'), ['VTON_GPU_SERVER_URL']) ||
+    readEnvFileVar(path.resolve(cwd, '.env'), ['VTON_GPU_SERVER_URL']);
+  const candidate = (raw || fromEnv || '').trim();
+  if (!candidate || !/^https?:\/\//i.test(candidate)) return null;
+  return candidate.replace(/\/+$/, '');
+}
+
 export function handleVtonStatusGet(res: ServerResponse): void {
   sendJson(res, 200, {
     ok: true,
     serverHasToken: Boolean(getServerHfToken()),
+    serverHasGpuUrl: Boolean(normalizeGpuServerUrl()),
   });
 }
 
 type ProxyProviderId =
   | 'auto'
+  | 'colab-gpu'
+  | 'fashn-vton'
   | 'idm-vton'
   | 'leffa'
+  | 'nymbo-vton'
   | 'qwen-lightning'
   | 'flux-kontext';
 
 interface VtonProxyBody {
-  person4x3Base64: string;
-  personPadded3x4Base64: string;
-  isLandscapeWebcam: boolean;
-  garmentCatalogBase64: string;
-  editPrompt: string;
-  garmentDescription: string;
+  action?: 'tryon' | 'health';
+  gpuServerUrl?: string;
+  person4x3Base64?: string;
+  personPadded3x4Base64?: string;
+  isLandscapeWebcam?: boolean;
+  garmentCatalogBase64?: string;
+  editPrompt?: string;
+  garmentDescription?: string;
   provider?: ProxyProviderId;
   hfToken?: string;
 }
 
 interface ProviderDef {
-  id: Exclude<ProxyProviderId, 'auto'>;
+  id: Exclude<ProxyProviderId, 'auto' | 'colab-gpu'>;
   spaceUrl: string;
   label: string;
-  mode: 'vton-3x4' | 'image-edit';
+  mode: 'vton-4x3' | 'vton-3x4' | 'image-edit';
 }
 
-const PROVIDERS: Record<Exclude<ProxyProviderId, 'auto'>, ProviderDef> = {
+const PROVIDERS: Record<
+  Exclude<ProxyProviderId, 'auto' | 'colab-gpu'>,
+  ProviderDef
+> = {
+  'fashn-vton': {
+    id: 'fashn-vton',
+    spaceUrl: 'https://fashn-ai-fashn-vton-1-5.hf.space',
+    label: 'FASHN VTON v1.5 (Apache-2.0)',
+    mode: 'vton-4x3',
+  },
   'idm-vton': {
     id: 'idm-vton',
     spaceUrl: 'https://yisol-idm-vton.hf.space',
@@ -108,6 +134,12 @@ const PROVIDERS: Record<Exclude<ProxyProviderId, 'auto'>, ProviderDef> = {
     id: 'leffa',
     spaceUrl: 'https://franciszzj-leffa.hf.space',
     label: 'Leffa (CVPR 2025)',
+    mode: 'vton-3x4',
+  },
+  'nymbo-vton': {
+    id: 'nymbo-vton',
+    spaceUrl: 'https://nymbo-virtual-try-on.hf.space',
+    label: 'IDM-VTON Mirror (ZeroGPU)',
     mode: 'vton-3x4',
   },
   'qwen-lightning': {
@@ -237,6 +269,86 @@ function formatErr(err: unknown): string {
   }
 }
 
+async function checkColabGpuHealth(
+  gpuUrl: string
+): Promise<{ ok: boolean; model?: string; gpu?: string; latencyMs?: number; error?: string }> {
+  const t0 = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await fetch(`${gpuUrl}/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const latencyMs = Date.now() - t0;
+    if (!resp.ok) {
+      return { ok: false, error: `GPU server returned HTTP ${resp.status}.`, latencyMs };
+    }
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      model?: string;
+      gpu?: string;
+    };
+    if (!data.ok) {
+      return { ok: false, error: 'GPU server reported not ready.', latencyMs };
+    }
+    return {
+      ok: true,
+      model: data.model || 'FASHN VTON v1.5 (Colab GPU)',
+      gpu: data.gpu || 'GPU',
+      latencyMs,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Connection timed out after 6s.'
+          : formatErr(err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function invokeColabGpu(
+  gpuUrl: string,
+  body: VtonProxyBody
+): Promise<{ imageDataUrl: string; modelUsed: string; cropTop4x3: boolean }> {
+  const resp = await fetch(`${gpuUrl}/tryon`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      personBase64: body.person4x3Base64,
+      garmentBase64: body.garmentCatalogBase64,
+      category: 'tops',
+      garmentPhotoType: 'flat-lay',
+      numTimesteps: 24,
+      guidanceScale: 1.5,
+      seed: 42,
+      segmentationFree: true,
+    }),
+  });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`Colab GPU HTTP ${resp.status}${text ? `: ${text.slice(0, 180)}` : ''}`);
+  }
+  const payload = (await resp.json()) as {
+    ok?: boolean;
+    imageDataUrl?: string;
+    modelUsed?: string;
+    error?: string;
+  };
+  if (!payload.ok || !payload.imageDataUrl) {
+    throw new Error(payload.error || 'Colab GPU returned an empty image payload.');
+  }
+  return {
+    imageDataUrl: payload.imageDataUrl,
+    modelUsed: payload.modelUsed || 'FASHN VTON v1.5 (Colab GPU)',
+    cropTop4x3: false,
+  };
+}
+
 async function invokeProvider(
   def: ProviderDef,
   body: VtonProxyBody,
@@ -255,7 +367,19 @@ async function invokeProvider(
     let endpoint = '/tryon';
     let args: unknown[];
 
-    if (def.id === 'idm-vton') {
+    if (def.id === 'fashn-vton') {
+      endpoint = '/try_on';
+      args = [
+        handle_file(person4x3Blob),
+        handle_file(garmentBlob),
+        'tops',
+        'flat-lay',
+        30,
+        1.5,
+        42,
+        true,
+      ];
+    } else if (def.id === 'idm-vton' || def.id === 'nymbo-vton') {
       endpoint = '/tryon';
       args = [
         {
@@ -285,24 +409,10 @@ async function invokeProvider(
       ];
     } else if (def.id === 'qwen-lightning') {
       endpoint = '/infer';
-      args = [
-        handle_file(person4x3Blob),
-        body.editPrompt,
-        42,
-        false,
-        1.0,
-        4,
-      ];
+      args = [handle_file(person4x3Blob), body.editPrompt, 42, false, 1.0, 4];
     } else {
       endpoint = '/infer';
-      args = [
-        handle_file(person4x3Blob),
-        body.editPrompt,
-        42,
-        false,
-        2.5,
-        24,
-      ];
+      args = [handle_file(person4x3Blob), body.editPrompt, 42, false, 2.5, 24];
     }
 
     const res = await client.predict(endpoint, args);
@@ -330,6 +440,20 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
+function saveToCache(
+  cacheKey: string,
+  result: { imageDataUrl: string; modelUsed: string; cropTop4x3: boolean }
+): void {
+  if (vtonResponseCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = vtonResponseCache.keys().next().value;
+    if (oldestKey) vtonResponseCache.delete(oldestKey);
+  }
+  vtonResponseCache.set(cacheKey, {
+    ...result,
+    createdAt: Date.now(),
+  });
+}
+
 export function handleVtonPost(
   req: IncomingMessage,
   res: ServerResponse
@@ -346,13 +470,32 @@ export function handleVtonPost(
   void (async () => {
     try {
       const body = await readJsonBody(req);
-      const person4x3Blob = base64ToBlob(body.person4x3Base64, 'image/jpeg');
-      const personPadded3x4Blob = base64ToBlob(
-        body.personPadded3x4Base64,
-        'image/jpeg'
-      );
-      const garmentBlob = base64ToBlob(body.garmentCatalogBase64, 'image/png');
-      const trimmedToken = body.hfToken?.trim() || getServerHfToken();
+      const gpuUrl = normalizeGpuServerUrl(body.gpuServerUrl);
+
+      if (body.action === 'health') {
+        if (!gpuUrl) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Enter a valid http:// or https:// Colab tunnel URL.',
+          });
+          return;
+        }
+        const health = await checkColabGpuHealth(gpuUrl);
+        sendJson(res, health.ok ? 200 : 502, health);
+        return;
+      }
+
+      if (
+        !body.person4x3Base64 ||
+        !body.personPadded3x4Base64 ||
+        !body.garmentCatalogBase64
+      ) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Missing required image payloads for try-on.',
+        });
+        return;
+      }
 
       const chosen = body.provider ?? 'auto';
       const cacheKey = crypto
@@ -365,6 +508,7 @@ export function handleVtonPost(
             d: body.garmentDescription,
             e: body.editPrompt,
             c: chosen,
+            gpu: gpuUrl ?? '',
             l: Boolean(body.isLandscapeWebcam),
           })
         )
@@ -384,19 +528,72 @@ export function handleVtonPost(
         return;
       }
 
-      // Always prioritize real garment-conditioned VTON models (IDM-VTON / Leffa)
-      // even when an HF token is present; token provides authenticated ZeroGPU priority.
+      const errors: string[] = [];
+
+      if (chosen === 'colab-gpu') {
+        if (!gpuUrl) {
+          sendJson(res, 400, {
+            ok: false,
+            error:
+              'Colab T4 GPU Server URL is not set. Run colab/FASHN_VTON_Colab_Server.ipynb and paste the trycloudflare.com URL.',
+          });
+          return;
+        }
+        try {
+          const result = await invokeColabGpu(gpuUrl, body);
+          if (clientClosed) return;
+          saveToCache(cacheKey, result);
+          const elapsedSeconds = Math.max(
+            0.1,
+            Math.round((Date.now() - start) / 100) / 10
+          );
+          sendJson(res, 200, { ok: true, ...result, elapsedSeconds });
+          return;
+        } catch (err) {
+          sendJson(res, 502, {
+            ok: false,
+            error: `Colab GPU failed: ${formatErr(err)}`,
+          });
+          return;
+        }
+      }
+
+      if (chosen === 'auto' && gpuUrl) {
+        try {
+          const result = await invokeColabGpu(gpuUrl, body);
+          if (clientClosed) return;
+          saveToCache(cacheKey, result);
+          const elapsedSeconds = Math.max(
+            0.1,
+            Math.round((Date.now() - start) / 100) / 10
+          );
+          sendJson(res, 200, { ok: true, ...result, elapsedSeconds });
+          return;
+        } catch (err) {
+          errors.push(`Colab GPU: ${formatErr(err)}`);
+        }
+      }
+
+      const person4x3Blob = base64ToBlob(body.person4x3Base64, 'image/jpeg');
+      const personPadded3x4Blob = base64ToBlob(
+        body.personPadded3x4Base64,
+        'image/jpeg'
+      );
+      const garmentBlob = base64ToBlob(body.garmentCatalogBase64, 'image/png');
+      const trimmedToken = body.hfToken?.trim() || getServerHfToken();
+
+      // Always prioritize real garment-conditioned VTON models (FASHN v1.5 / IDM-VTON / Leffa)
       const queue: ProviderDef[] =
         chosen === 'auto'
           ? [
+              PROVIDERS['fashn-vton'],
               PROVIDERS['idm-vton'],
               PROVIDERS.leffa,
-              PROVIDERS['flux-kontext'],
+              PROVIDERS['nymbo-vton'],
               PROVIDERS['qwen-lightning'],
+              PROVIDERS['flux-kontext'],
             ]
           : [PROVIDERS[chosen]];
-
-      const errors: string[] = [];
 
       for (const def of queue) {
         if (clientClosed) return;
@@ -410,14 +607,7 @@ export function handleVtonPost(
             trimmedToken
           );
           if (clientClosed) return;
-          if (vtonResponseCache.size >= MAX_CACHE_ENTRIES) {
-            const oldestKey = vtonResponseCache.keys().next().value;
-            if (oldestKey) vtonResponseCache.delete(oldestKey);
-          }
-          vtonResponseCache.set(cacheKey, {
-            ...result,
-            createdAt: Date.now(),
-          });
+          saveToCache(cacheKey, result);
           const elapsedSeconds = Math.max(
             1,
             Math.round((Date.now() - start) / 100) / 10

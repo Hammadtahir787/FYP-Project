@@ -39,7 +39,9 @@ export interface TrackedPose {
   hipCenter: { x: number; y: number };
   shoulderWidth: number;
   shoulderSpan3DPx: number;
+  bodyWidthPx: number;
   torsoHeight: number;
+  motionPx: number;
   rollAngle: number;
   yawAngle: number;
   pitchAngle: number;
@@ -122,16 +124,22 @@ export async function getPoseLandmarker(): Promise<PoseLandmarker> {
 
 export function detectPoseFrame(
   landmarker: PoseLandmarker,
-  videoEl: HTMLVideoElement,
+  source: HTMLVideoElement | HTMLCanvasElement,
   timestampMs: number
 ): PoseLandmarkerResult {
   lastPoseTimestamp = Math.max(lastPoseTimestamp + 1, Math.round(timestampMs));
 
-  if (typeof document !== 'undefined' && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+  const isVideo =
+    typeof HTMLVideoElement !== 'undefined' &&
+    source instanceof HTMLVideoElement;
+  const srcW = isVideo ? source.videoWidth : source.width;
+  const srcH = isVideo ? source.videoHeight : source.height;
+
+  if (typeof document !== 'undefined' && srcW > 0 && srcH > 0) {
     const maxDim = 384;
-    const scale = Math.min(1, maxDim / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-    const targetW = Math.max(64, Math.round(videoEl.videoWidth * scale));
-    const targetH = Math.max(64, Math.round(videoEl.videoHeight * scale));
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const targetW = Math.max(64, Math.round(srcW * scale));
+    const targetH = Math.max(64, Math.round(srcH * scale));
     if (!fastDetectCanvas) {
       fastDetectCanvas = document.createElement('canvas');
     }
@@ -141,12 +149,12 @@ export function detectPoseFrame(
     }
     const ctx = fastDetectCanvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+      ctx.drawImage(source, 0, 0, targetW, targetH);
       return landmarker.detectForVideo(fastDetectCanvas, lastPoseTimestamp);
     }
   }
 
-  return landmarker.detectForVideo(videoEl, lastPoseTimestamp);
+  return landmarker.detectForVideo(source, lastPoseTimestamp);
 }
 
 export function getObjectCoverRect(
@@ -365,7 +373,9 @@ export function lerpTrackedPose(
     },
     shoulderWidth,
     shoulderSpan3DPx: lerp(current.shoulderSpan3DPx, target.shoulderSpan3DPx, factor),
+    bodyWidthPx: lerp(current.bodyWidthPx, target.bodyWidthPx, factor),
     torsoHeight: lerp(current.torsoHeight, target.torsoHeight, factor),
+    motionPx: target.motionPx,
     rollAngle,
     yawAngle: lerpAngle(current.yawAngle, target.yawAngle, factor),
     pitchAngle: lerp(current.pitchAngle, target.pitchAngle, factor),
@@ -809,6 +819,7 @@ export class PoseSmoother {
       Math.max(40, torsoHeight * 0.48),
       Math.max(120, torsoHeight * 1.15)
     );
+    const bodyWidthPx = Math.max(shoulderWidth, shoulderSpan3DPx);
     const wLeftElbow = wSrc[leftIs11 ? 13 : 14];
     const wRightElbow = wSrc[leftIs11 ? 14 : 13];
     const wLeftWrist = wSrc[leftIs11 ? 15 : 16];
@@ -858,7 +869,9 @@ export class PoseSmoother {
       hipCenter,
       shoulderWidth,
       shoulderSpan3DPx,
+      bodyWidthPx,
       torsoHeight,
+      motionPx: 0,
       rollAngle,
       yawAngle,
       pitchAngle,
@@ -930,6 +943,24 @@ export class PoseSmoother {
       filteredChin
     );
 
+    const filteredSpan = this.spanFilter.filter(current.shoulderSpan3DPx, dtSec);
+    const filteredYaw = this.yawFilter.filter(current.yawAngle, dtSec);
+    const moveDist = Math.hypot(
+      filteredShoulderCenter.x - this.prev.shoulderCenter.x,
+      filteredShoulderCenter.y - this.prev.shoulderCenter.y
+    );
+    const widthDelta = Math.abs(filteredShoulderW - this.prev.shoulderWidth);
+    let yawDiff =
+      ((filteredYaw - this.prev.yawAngle + Math.PI * 3) % (Math.PI * 2)) -
+      Math.PI;
+    if (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    const motionPx = Math.max(
+      moveDist,
+      widthDelta,
+      Math.abs(yawDiff) * 140,
+      Math.abs(filteredRoll - this.prev.rollAngle) * 120
+    );
+
     const smoothed: TrackedPose = {
       ...current,
       leftShoulder: ls,
@@ -948,8 +979,10 @@ export class PoseSmoother {
       shoulderWidth: filteredShoulderW,
       torsoHeight: filteredTorsoH,
       rollAngle: filteredRoll,
-      shoulderSpan3DPx: this.spanFilter.filter(current.shoulderSpan3DPx, dtSec),
-      yawAngle: this.yawFilter.filter(current.yawAngle, dtSec),
+      shoulderSpan3DPx: filteredSpan,
+      bodyWidthPx: Math.max(filteredShoulderW, filteredSpan),
+      motionPx,
+      yawAngle: filteredYaw,
       pitchAngle: this.pitchFilter.filter(current.pitchAngle, dtSec),
       leftArmAngle: le ? Math.atan2(le.y - ls.y, le.x - ls.x) : null,
       rightArmAngle: re ? Math.atan2(re.y - rs.y, re.x - rs.x) : null,

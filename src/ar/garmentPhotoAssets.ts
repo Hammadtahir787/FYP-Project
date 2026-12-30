@@ -19,6 +19,7 @@ const normalizedCustomCanvasCache = new Map<string, HTMLCanvasElement>();
 const cleanColorCanvasCache = new Map<string, HTMLCanvasElement>();
 const tintedCanvasCache = new Map<string, HTMLCanvasElement>();
 const backCanvasCache = new Map<string, HTMLCanvasElement>();
+const dominantRgbCache = new Map<string, [number, number, number]>();
 const listeners = new Set<() => void>();
 let preloadStarted = false;
 
@@ -785,4 +786,74 @@ export function getBackGarmentCanvas(
 
   backCanvasCache.set(key, canvas);
   return canvas;
+}
+
+/**
+ * Samples the median/mean opaque fabric color across the clean chest region of the
+ * active garment canvas (normalized sRGB [0..1]) so the 360° side wrap and neural
+ * cloth vanishing pass match the exact rendered garment color & brightness.
+ */
+export function getGarmentDominantFabricRgb(
+  type: GarmentType,
+  colorHex: string,
+  imageUrl?: string,
+  preserveOriginalColor = false
+): [number, number, number] {
+  const src = imageUrl || getBuiltInGarmentUrl(type);
+  const loadedFlag = isGarmentPhotoLoaded(type, imageUrl) ? '1' : '0';
+  const effectiveColorKey =
+    preserveOriginalColor || colorHex.toLowerCase() === 'original'
+      ? 'original'
+      : colorHex.toLowerCase();
+  const key = `${type}:${src}:${effectiveColorKey}:${loadedFlag}`;
+
+  const cached = dominantRgbCache.get(key);
+  if (cached) return cached;
+
+  const canvas = getPhotographicGarmentCanvas(
+    type,
+    colorHex,
+    imageUrl,
+    preserveOriginalColor
+  );
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    const rgb = hexToRgb(colorHex);
+    return [rgb.r / 255, rgb.g / 255, rgb.b / 255];
+  }
+
+  const x0 = Math.floor(canvas.width * 0.34);
+  const y0 = Math.floor(canvas.height * 0.36);
+  const cw = Math.max(1, Math.floor(canvas.width * 0.32));
+  const ch = Math.max(1, Math.floor(canvas.height * 0.26));
+
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  let count = 0;
+  try {
+    const px = ctx.getImageData(x0, y0, cw, ch).data;
+    const step = 4 * 4;
+    for (let i = 0; i < px.length; i += step) {
+      if (px[i + 3] > 180) {
+        sr += px[i];
+        sg += px[i + 1];
+        sb += px[i + 2];
+        count += 1;
+      }
+    }
+  } catch {
+    // Fallback to hex if canvas is tainted
+  }
+
+  const result: [number, number, number] =
+    count > 10
+      ? [sr / count / 255, sg / count / 255, sb / count / 255]
+      : (() => {
+          const rgb = hexToRgb(colorHex);
+          return [rgb.r / 255, rgb.g / 255, rgb.b / 255];
+        })();
+
+  dominantRgbCache.set(key, result);
+  return result;
 }

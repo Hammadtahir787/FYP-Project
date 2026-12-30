@@ -154,117 +154,108 @@ function drawBone(
   ctx.restore();
 }
 
-function drawJoint(
-  ctx: CanvasRenderingContext2D,
-  p: Point2D,
-  color = '#14B8A6',
-  radius = 5.5
-) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.stroke();
-  ctx.restore();
-}
-
 export function drawPoseSkeleton(
   ctx: CanvasRenderingContext2D,
   pose: TrackedPose,
   sleeveType?: SleeveType
 ): void {
-  drawBone(ctx, pose.leftShoulder, pose.rightShoulder);
-  drawBone(ctx, pose.leftShoulder, pose.leftHip, pose.hipsEstimated);
-  drawBone(ctx, pose.rightShoulder, pose.rightHip, pose.hipsEstimated);
-  drawBone(ctx, pose.leftHip, pose.rightHip, pose.hipsEstimated);
+  const targets = computeSleeveTargets(pose, sleeveType ?? 'half');
+  const collarCenter = {
+    x: pose.shoulderCenter.x,
+    y: pose.shoulderCenter.y + pose.shoulderWidth * 0.08,
+    visibility: 1,
+  };
+  const collarLeft = {
+    x: pose.shoulderCenter.x + (pose.leftShoulder.x - pose.shoulderCenter.x) * 0.42,
+    y: pose.shoulderCenter.y + (pose.leftShoulder.y - pose.shoulderCenter.y) * 0.42 - pose.shoulderWidth * 0.04,
+    visibility: 1,
+  };
+  const collarRight = {
+    x: pose.shoulderCenter.x + (pose.rightShoulder.x - pose.shoulderCenter.x) * 0.42,
+    y: pose.shoulderCenter.y + (pose.rightShoulder.y - pose.shoulderCenter.y) * 0.42 - pose.shoulderWidth * 0.04,
+    visibility: 1,
+  };
 
-  if (pose.leftKnee) {
-    drawBone(ctx, pose.leftHip, pose.leftKnee, pose.leftKnee.visibility < 0.65);
-    drawJoint(
-      ctx,
-      pose.leftKnee,
-      pose.leftKnee.visibility >= 0.65 ? '#22C55E' : '#F59E0B'
-    );
-  }
-  if (pose.rightKnee) {
-    drawBone(
-      ctx,
-      pose.rightHip,
-      pose.rightKnee,
-      pose.rightKnee.visibility < 0.65
-    );
-    drawJoint(
-      ctx,
-      pose.rightKnee,
-      pose.rightKnee.visibility >= 0.65 ? '#22C55E' : '#F59E0B'
-    );
+  // Subtle torso reference lines when hips are visible
+  if (!pose.hipsEstimated) {
+    drawBone(ctx, pose.leftShoulder, pose.leftHip, true, 'rgba(56, 189, 248, 0.28)');
+    drawBone(ctx, pose.rightShoulder, pose.rightHip, true, 'rgba(56, 189, 248, 0.28)');
+    drawBone(ctx, pose.leftHip, pose.rightHip, true, 'rgba(56, 189, 248, 0.28)');
   }
 
-  if (pose.leftElbow) {
-    drawBone(ctx, pose.leftShoulder, pose.leftElbow);
-    drawJoint(ctx, pose.leftElbow, '#38BDF8');
-    if (pose.leftWrist && sleeveType !== 'half') {
-      drawBone(ctx, pose.leftElbow, pose.leftWrist, false, '#60A5FA');
-      drawJoint(ctx, pose.leftWrist, '#60A5FA', 4.5);
-    }
-  }
-  if (pose.rightElbow) {
-    drawBone(ctx, pose.rightShoulder, pose.rightElbow);
-    drawJoint(ctx, pose.rightElbow, '#38BDF8');
-    if (pose.rightWrist && sleeveType !== 'half') {
-      drawBone(ctx, pose.rightElbow, pose.rightWrist, false, '#60A5FA');
-      drawJoint(ctx, pose.rightWrist, '#60A5FA', 4.5);
-    }
-  }
+  // Sleek glowing cyan shoulder-collar-arm tracking curve (matches reference AR HUD)
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+  ctx.lineWidth = 2.4;
+  ctx.shadowColor = 'rgba(14, 165, 233, 0.75)';
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.moveTo(targets.leftSleeveEnd.x, targets.leftSleeveEnd.y);
+  ctx.lineTo(pose.leftShoulder.x, pose.leftShoulder.y);
+  ctx.lineTo(collarLeft.x, collarLeft.y);
+  ctx.lineTo(collarCenter.x, collarCenter.y);
+  ctx.lineTo(collarRight.x, collarRight.y);
+  ctx.lineTo(pose.rightShoulder.x, pose.rightShoulder.y);
+  ctx.lineTo(targets.rightSleeveEnd.x, targets.rightSleeveEnd.y);
+  ctx.stroke();
+  ctx.restore();
 
-  if (sleeveType === 'half') {
-    const targets = computeSleeveTargets(pose, 'half');
-    drawJoint(ctx, targets.leftSleeveEnd, '#FACC15', 4.5);
-    drawJoint(ctx, targets.rightSleeveEnd, '#FACC15', 4.5);
-  }
-
-  drawJoint(
-    ctx,
+  // Glowing cyan anchor dots
+  const nodes: Point2D[] = [
+    targets.leftSleeveEnd,
     pose.leftShoulder,
-    pose.rawShouldersVisible ? '#14B8A6' : '#F59E0B'
-  );
-  drawJoint(
-    ctx,
+    collarLeft,
+    collarCenter,
+    collarRight,
     pose.rightShoulder,
-    pose.rawShouldersVisible ? '#14B8A6' : '#F59E0B'
+    targets.rightSleeveEnd,
+  ];
+  for (const pt of nodes) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(56, 189, 248, 0.9)';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#38BDF8';
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = '#E0F2FE';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Floating frosted confidence pill near upper-right shoulder
+  const confPct = Math.min(99.9, Math.max(50.0, pose.confidence * 100)).toFixed(1);
+  const badgeW = 152;
+  const badgeH = 38;
+  const bx = Math.min(
+    Math.max(12, pose.rightShoulder.x - badgeW * 0.25),
+    ctx.canvas.clientWidth ? ctx.canvas.clientWidth - badgeW - 12 : 480
   );
-  drawJoint(
-    ctx,
-    pose.leftHip,
-    pose.hipsEstimated
-      ? 'rgba(45, 212, 191, 0.55)'
-      : pose.rawHipsVisible
-        ? '#14B8A6'
-        : '#F59E0B'
-  );
-  drawJoint(
-    ctx,
-    pose.rightHip,
-    pose.hipsEstimated
-      ? 'rgba(45, 212, 191, 0.55)'
-      : pose.rawHipsVisible
-        ? '#14B8A6'
-        : '#F59E0B'
-  );
+  const by = Math.max(56, pose.rightShoulder.y - 68);
 
   ctx.save();
-  ctx.strokeStyle = '#FACC15';
-  ctx.lineWidth = 1.8;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.80)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(pose.neckAnchor.x, pose.neckAnchor.y, 7, 0, Math.PI * 2);
-  ctx.moveTo(pose.neckAnchor.x - 10, pose.neckAnchor.y);
-  ctx.lineTo(pose.neckAnchor.x + 10, pose.neckAnchor.y);
-  ctx.moveTo(pose.neckAnchor.x, pose.neckAnchor.y - 10);
-  ctx.lineTo(pose.neckAnchor.x, pose.neckAnchor.y + 10);
+  ctx.roundRect(bx, by, badgeW, badgeH, 10);
+  ctx.fill();
   ctx.stroke();
+
+  ctx.fillStyle = '#22D3EE';
+  ctx.beginPath();
+  ctx.arc(bx + 13, by + 13, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+  ctx.fillText('AR Tracking: Active', bx + 22, by + 16.5);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '500 10px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`(${confPct}% Confidence)`, bx + 22, by + 30);
   ctx.restore();
 }
 

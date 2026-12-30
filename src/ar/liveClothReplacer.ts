@@ -1301,3 +1301,311 @@ export class LiveClothReplacer {
     }
   }
 }
+
+const SEG_W = 256;
+const SEG_H = 192;
+const TELEM_W = 32;
+const TELEM_H = 24;
+
+export interface CameraOpticalTelemetry {
+  camBlackFloor: number;
+  camWhiteCeil: number;
+  camAmbientTint: [number, number, number];
+  refClothLuma: number;
+  ambientRgb: [number, number, number];
+  neckSkinRgb: [number, number, number];
+}
+
+export interface ConfidenceMaskFrame {
+  data: Uint8Array;
+  width: number;
+  height: number;
+  updated: boolean;
+  telemetry: CameraOpticalTelemetry;
+}
+
+/**
+ * Companion confidence-mask tracker for the Photometric WebGL Cloth Blender
+ * and 3D Rigged (360°) engine. Shares the same MediaPipe ImageSegmenter instance.
+ */
+export class VideoConfidenceMaskTracker {
+  private segInputCanvas: HTMLCanvasElement;
+  private segInputCtx: CanvasRenderingContext2D;
+
+  private telemCanvas: HTMLCanvasElement;
+  private telemCtx: CanvasRenderingContext2D;
+
+  private maskWidth = SEG_W;
+  private maskHeight = SEG_H;
+  private packedMask: Uint8Array | null = null;
+  private hasMaskData = false;
+  private frameCounter = 0;
+
+  private lumaScratch = new Float32Array(TELEM_W * TELEM_H);
+
+  private telemetry: CameraOpticalTelemetry = {
+    camBlackFloor: 0.04,
+    camWhiteCeil: 0.96,
+    camAmbientTint: [1.0, 1.0, 1.0],
+    refClothLuma: 0.45,
+    ambientRgb: [190, 190, 190],
+    neckSkinRgb: [0.76, 0.64, 0.56],
+  };
+
+  constructor() {
+    this.segInputCanvas = document.createElement('canvas');
+    this.segInputCanvas.width = SEG_W;
+    this.segInputCanvas.height = SEG_H;
+    this.segInputCtx = this.segInputCanvas.getContext('2d')!;
+
+    this.telemCanvas = document.createElement('canvas');
+    this.telemCanvas.width = TELEM_W;
+    this.telemCanvas.height = TELEM_H;
+    this.telemCtx = this.telemCanvas.getContext('2d', {
+      willReadFrequently: true,
+    })!;
+  }
+
+  getTelemetry(): CameraOpticalTelemetry {
+    return this.telemetry;
+  }
+
+  reset(): void {
+    this.hasMaskData = false;
+    this.frameCounter = 0;
+  }
+
+  update(
+    source: HTMLVideoElement | HTMLCanvasElement,
+    segmenter: ImageSegmenter | null,
+    nowMs: number,
+    mirrored: boolean,
+    motionPx = 0,
+    forceRun = false
+  ): ConfidenceMaskFrame | null {
+    const isVideo =
+      typeof HTMLVideoElement !== 'undefined' &&
+      source instanceof HTMLVideoElement;
+    const srcW = isVideo ? source.videoWidth : source.width;
+    const srcH = isVideo ? source.videoHeight : source.height;
+    if ((isVideo && source.readyState < 2) || srcW <= 0 || srcH <= 0) {
+      return null;
+    }
+
+    const idx = this.frameCounter++;
+    const shouldRunTelem = forceRun || idx % 6 === 0;
+    const shouldRunSeg = Boolean(segmenter);
+
+    if (shouldRunSeg || shouldRunTelem) {
+      const { drawW, drawH, offsetX, offsetY } = getObjectCoverRect(
+        srcW,
+        srcH,
+        SEG_W,
+        SEG_H
+      );
+      this.segInputCtx.save();
+      this.segInputCtx.clearRect(0, 0, SEG_W, SEG_H);
+      if (mirrored) {
+        this.segInputCtx.translate(SEG_W, 0);
+        this.segInputCtx.scale(-1, 1);
+      }
+      this.segInputCtx.drawImage(source, offsetX, offsetY, drawW, drawH);
+      this.segInputCtx.restore();
+    }
+
+    let maskUpdated = false;
+    if (shouldRunSeg && segmenter) {
+      lastSegTimestamp = Math.max(lastSegTimestamp + 1, Math.round(nowMs));
+      const segRes = segmenter.segmentForVideo(
+        this.segInputCanvas,
+        lastSegTimestamp
+      );
+
+      try {
+        const masks = segRes.confidenceMasks;
+        if (masks && masks.length >= 5) {
+          const bgMask = masks[0];
+          const hairMask = masks[1];
+          const bodySkinMask = masks[2];
+          const faceSkinMask = masks[3];
+          const clothesMask = masks[4];
+          const accMask = masks[5];
+
+          const mw = clothesMask.width;
+          const mh = clothesMask.height;
+          const count = mw * mh;
+
+          if (
+            !this.packedMask ||
+            this.maskWidth !== mw ||
+            this.maskHeight !== mh
+          ) {
+            this.maskWidth = mw;
+            this.maskHeight = mh;
+            this.packedMask = new Uint8Array(count * 4);
+            this.hasMaskData = false;
+          }
+
+          const bgArr = bgMask.getAsFloat32Array();
+          const hairArr = hairMask.getAsFloat32Array();
+          const bodyArr = bodySkinMask.getAsFloat32Array();
+          const faceArr = faceSkinMask.getAsFloat32Array();
+          const clothesArr = clothesMask.getAsFloat32Array();
+          const accArr = accMask ? accMask.getAsFloat32Array() : null;
+
+          const out = this.packedMask;
+          const emaNew = !this.hasMaskData ? 1.0 : motionPx > 3.5 ? 1.0 : 0.72;
+          const emaOld = 1.0 - emaNew;
+
+          for (let i = 0; i < count; i++) {
+            const p = i * 4;
+            const clothesP = clamp(clothesArr[i], 0, 1);
+            const bodySkinP = clamp(bodyArr[i], 0, 1);
+            const headFgP = clamp(
+              hairArr[i] + faceArr[i] + (accArr ? accArr[i] : 0),
+              0,
+              1
+            );
+            const personP = clamp(1.0 - bgArr[i], 0, 1);
+
+            const rNew = clothesP * 255;
+            const gNew = bodySkinP * 255;
+            const bNew = headFgP * 255;
+            const aNew = personP * 255;
+
+            if (this.hasMaskData) {
+              out[p] = Math.round(rNew * emaNew + out[p] * emaOld);
+              out[p + 1] = Math.round(gNew * emaNew + out[p + 1] * emaOld);
+              out[p + 2] = Math.round(bNew * emaNew + out[p + 2] * emaOld);
+              out[p + 3] = Math.round(aNew * emaNew + out[p + 3] * emaOld);
+            } else {
+              out[p] = Math.round(rNew);
+              out[p + 1] = Math.round(gNew);
+              out[p + 2] = Math.round(bNew);
+              out[p + 3] = Math.round(aNew);
+            }
+          }
+
+          this.hasMaskData = true;
+          maskUpdated = true;
+        }
+      } finally {
+        segRes.close();
+      }
+    }
+
+    if (shouldRunTelem) {
+      this.updateOpticalTelemetry();
+    }
+
+    if (!this.packedMask || !this.hasMaskData) {
+      return null;
+    }
+
+    return {
+      data: this.packedMask,
+      width: this.maskWidth,
+      height: this.maskHeight,
+      updated: maskUpdated,
+      telemetry: this.telemetry,
+    };
+  }
+
+  private updateOpticalTelemetry(): void {
+    this.telemCtx.drawImage(this.segInputCanvas, 0, 0, TELEM_W, TELEM_H);
+    const px = this.telemCtx.getImageData(0, 0, TELEM_W, TELEM_H).data;
+    const total = TELEM_W * TELEM_H;
+
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let clothLumaSum = 0;
+    let clothWeightSum = 0;
+    let skinRSum = 0;
+    let skinGSum = 0;
+    let skinBSum = 0;
+    let skinWeightSum = 0;
+
+    const mask = this.packedMask;
+    const mw = this.maskWidth;
+    const mh = this.maskHeight;
+    const neckCutoffY = Math.floor(TELEM_H * 0.6);
+
+    for (let y = 0; y < TELEM_H; y++) {
+      const my = Math.min(mh - 1, Math.floor((y / TELEM_H) * mh));
+      for (let x = 0; x < TELEM_W; x++) {
+        const i = y * TELEM_W + x;
+        const p = i * 4;
+        const r = px[p] / 255;
+        const g = px[p + 1] / 255;
+        const b = px[p + 2] / 255;
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        this.lumaScratch[i] = luma;
+        sumR += r;
+        sumG += g;
+        sumB += b;
+
+        if (mask && this.hasMaskData) {
+          const mx = Math.min(mw - 1, Math.floor((x / TELEM_W) * mw));
+          const mp = (my * mw + mx) * 4;
+          const clothesP = mask[mp] / 255;
+          const bodySkinP = mask[mp + 1] / 255;
+          if (clothesP > 0.45) {
+            clothLumaSum += luma * clothesP;
+            clothWeightSum += clothesP;
+          }
+          if (y < neckCutoffY && bodySkinP > 0.55) {
+            skinRSum += r * bodySkinP;
+            skinGSum += g * bodySkinP;
+            skinBSum += b * bodySkinP;
+            skinWeightSum += bodySkinP;
+          }
+        }
+      }
+    }
+
+    const sorted = this.lumaScratch.slice(0, total);
+    sorted.sort();
+    const rawBlack = clamp(sorted[Math.floor(total * 0.05)], 0.0, 0.22);
+    const rawWhite = clamp(sorted[Math.floor(total * 0.97)], 0.78, 1.0);
+
+    const meanR = sumR / total;
+    const meanG = sumG / total;
+    const meanB = sumB / total;
+    const meanGray = Math.max(0.08, (meanR + meanG + meanB) / 3);
+    const tintR = clamp(meanR / meanGray, 0.86, 1.16);
+    const tintG = clamp(meanG / meanGray, 0.86, 1.16);
+    const tintB = clamp(meanB / meanGray, 0.86, 1.16);
+
+    const smooth = 0.2;
+    const t = this.telemetry;
+    t.camBlackFloor = t.camBlackFloor * (1 - smooth) + rawBlack * smooth;
+    t.camWhiteCeil = t.camWhiteCeil * (1 - smooth) + rawWhite * smooth;
+    t.camAmbientTint = [
+      t.camAmbientTint[0] * (1 - smooth) + tintR * smooth,
+      t.camAmbientTint[1] * (1 - smooth) + tintG * smooth,
+      t.camAmbientTint[2] * (1 - smooth) + tintB * smooth,
+    ];
+    t.ambientRgb = [
+      Math.round(meanR * 255),
+      Math.round(meanG * 255),
+      Math.round(meanB * 255),
+    ];
+
+    if (clothWeightSum > 3.0) {
+      const targetCloth = clamp(clothLumaSum / clothWeightSum, 0.12, 0.85);
+      t.refClothLuma = t.refClothLuma * 0.88 + targetCloth * 0.12;
+    }
+
+    if (skinWeightSum > 2.0) {
+      const sr = clamp(skinRSum / skinWeightSum, 0.25, 0.96);
+      const sg = clamp(skinGSum / skinWeightSum, 0.18, 0.92);
+      const sb = clamp(skinBSum / skinWeightSum, 0.14, 0.88);
+      t.neckSkinRgb = [
+        t.neckSkinRgb[0] * 0.85 + sr * 0.15,
+        t.neckSkinRgb[1] * 0.85 + sg * 0.15,
+        t.neckSkinRgb[2] * 0.85 + sb * 0.15,
+      ];
+    }
+  }
+}

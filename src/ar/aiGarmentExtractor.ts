@@ -142,7 +142,7 @@ export async function extractAiGarmentLayer(
   if (!aiCtx) throw new Error('2D canvas context unavailable.');
   aiCtx.drawImage(origCanvas, 0, 0, w, h);
 
-  // 1. Segment only the synthesized clothing (class 4 = Clothes, penalizing skin classes 2 & 3)
+  // Segment synthesized clothing (class 4) subtracting hair, face/body skin, and accessories
   const segResult = segmenter.segment(origCanvas);
   try {
     const masks = segResult.confidenceMasks ?? [];
@@ -154,8 +154,10 @@ export async function extractAiGarmentLayer(
     const maskW = clothesMask.width;
     const maskH = clothesMask.height;
     const clothesArr = clothesMask.getAsFloat32Array();
+    const hairArr = masks[1]?.getAsFloat32Array();
     const bodySkinArr = masks[2]?.getAsFloat32Array();
     const faceSkinArr = masks[3]?.getAsFloat32Array();
+    const accArr = masks[5]?.getAsFloat32Array();
 
     const smallMaskCanvas = document.createElement('canvas');
     smallMaskCanvas.width = maskW;
@@ -169,11 +171,15 @@ export async function extractAiGarmentLayer(
     for (let i = 0; i < clothesArr.length; i++) {
       const clothesP = clothesArr[i];
       const skinPenalty =
-        ((bodySkinArr ? bodySkinArr[i] : 0) +
-          (faceSkinArr ? faceSkinArr[i] : 0)) *
-        0.55;
-      // Preserve crisp corners/cuffs while rejecting skin/background overlap
-      const alpha = clamp((clothesP - skinPenalty - 0.1) / 0.48, 0, 1);
+        (bodySkinArr ? bodySkinArr[i] : 0) * 0.85 +
+        (faceSkinArr ? faceSkinArr[i] : 0) * 0.95;
+      const headAccPenalty =
+        (hairArr ? hairArr[i] : 0) * 0.9 + (accArr ? accArr[i] : 0) * 0.8;
+      const alpha = clamp(
+        (clothesP - Math.max(skinPenalty, headAccPenalty) - 0.14) / 0.48,
+        0,
+        1
+      );
       const px = i * 4;
       out[px] = 255;
       out[px + 1] = 255;
@@ -189,7 +195,7 @@ export async function extractAiGarmentLayer(
     const fullMaskCtx = fullMaskCanvas.getContext('2d');
     if (!fullMaskCtx) throw new Error('Full mask context unavailable.');
 
-    fullMaskCtx.filter = 'blur(2.2px)';
+    fullMaskCtx.filter = 'blur(1.8px)';
     fullMaskCtx.drawImage(smallMaskCanvas, 0, 0, w, h);
     fullMaskCtx.filter = 'none';
 
@@ -201,7 +207,6 @@ export async function extractAiGarmentLayer(
     segResult.close();
   }
 
-  // 2. Detect reference shoulders & neckAnchor on already-mirrored origCanvas
   let uAnchor = fallbackPose?.uAnchor ?? 0.5;
   let vAnchor = fallbackPose?.vAnchor ?? 0.58;
   let refShoulderWidthNorm = fallbackPose?.shoulderWidthNorm ?? 0.36;
