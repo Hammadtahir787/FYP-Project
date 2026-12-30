@@ -213,7 +213,7 @@ function drawNeckAndCollarDetails(
     ctx.setLineDash([5, 4]);
     ctx.stroke();
     ctx.restore();
-  } else if (type === 'polo') {
+  } else if (type === 'polo' || type === 'shirt') {
     // Recessed inner collar
     ctx.save();
     ctx.beginPath();

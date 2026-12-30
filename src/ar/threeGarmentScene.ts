@@ -387,10 +387,24 @@ export class ThreeGarmentScene {
     const widthMul = options.fitProfile?.widthScale ?? 1.08;
     const dropMul = options.fitProfile?.torsoDropScale ?? 1.0;
 
-    // Compensate 2D projected shoulder width for 3D body yaw rotation and outer deltoid thickness (1.14x joint span)
-    const trueShoulderWidth3D =
-      pose.shoulderWidth / Math.max(0.5, Math.cos(pose.yawAngle));
-    const outerShoulderWidth3D = trueShoulderWidth3D * 1.14;
+    // Stabilized 3D outer shoulder span stays accurate across full 360-deg turns (front, side, back)
+    const outerShoulderWidth3D = pose.shoulderSpan3DPx * 1.14;
+
+    const applySpineOrientation = (yaw: number, pitch: number, roll: number) => {
+      const qRoll = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 0, 1),
+        -roll
+      );
+      const qYaw = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        yaw
+      );
+      const qPitch = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(1, 0, 0),
+        pitch
+      );
+      this.activeGroup!.quaternion.copy(qRoll).multiply(qYaw).multiply(qPitch);
+    };
 
     if (this.bakedAiLayer && this.bakedAiGroup === this.activeGroup) {
       this.deformBakedMesh(this.activeGroup, pose);
@@ -409,7 +423,7 @@ export class ThreeGarmentScene {
 
       const dRoll = pose.rollAngle - this.bakedAiLayer.refRollAngle;
       const dYaw = pose.yawAngle - this.bakedAiLayer.refYawAngle;
-      this.activeGroup.rotation.set(pose.pitchAngle, dYaw, -dRoll);
+      applySpineOrientation(dYaw, pose.pitchAngle, dRoll);
     } else if (this.isCustomModel) {
       const scaleX =
         outerShoulderWidth3D * 1.32 * (widthMul / 1.08) * options.scaleAdjust;
@@ -417,11 +431,7 @@ export class ThreeGarmentScene {
         pose.torsoHeight * 1.15 * dropMul * options.scaleAdjust;
       const scaleZ = scaleX * 0.72;
       this.activeGroup.scale.set(scaleX, scaleY, scaleZ);
-      this.activeGroup.rotation.set(
-        pose.pitchAngle,
-        pose.yawAngle,
-        -pose.rollAngle
-      );
+      applySpineOrientation(pose.yawAngle, pose.pitchAngle, pose.rollAngle);
     } else {
       if (this.activeBuiltInType) {
         deformGarmentMesh(
@@ -432,18 +442,14 @@ export class ThreeGarmentScene {
         );
       }
       const scaleX =
-        ((outerShoulderWidth3D * widthMul) / 0.48) * options.scaleAdjust;
+        ((outerShoulderWidth3D * widthMul) / 0.54) * options.scaleAdjust;
       const torsoTarget =
-        Math.max(outerShoulderWidth3D * 1.3, pose.torsoHeight * 1.16) * dropMul;
+        Math.max(outerShoulderWidth3D * 1.24, pose.torsoHeight * 1.08) * dropMul;
       const scaleY = (torsoTarget / 0.77) * options.scaleAdjust;
       const scaleZ =
-        outerShoulderWidth3D * (widthMul / 1.08) * 1.15 * options.scaleAdjust;
+        outerShoulderWidth3D * widthMul * 0.45 * options.scaleAdjust;
       this.activeGroup.scale.set(scaleX, scaleY, scaleZ);
-      this.activeGroup.rotation.set(
-        pose.pitchAngle,
-        pose.yawAngle,
-        -pose.rollAngle
-      );
+      applySpineOrientation(pose.yawAngle, pose.pitchAngle, pose.rollAngle);
     }
 
     this.renderer.render(this.scene, this.camera);

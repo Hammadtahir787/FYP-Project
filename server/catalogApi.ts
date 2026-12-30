@@ -13,6 +13,7 @@ import { handleImageProxyPost } from './imageProxy.ts';
 
 const VALID_CATEGORIES = new Set<GarmentType>([
   'tshirt',
+  'shirt',
   'hoodie',
   'polo',
   'jacket',
@@ -222,7 +223,7 @@ function sanitizeProductInput(
   const category = payload.category ?? existing?.category ?? 'tshirt';
   if (!VALID_CATEGORIES.has(category)) {
     throw new Error(
-      'FYP-1 supports upper-body categories only: tshirt, hoodie, polo, jacket.'
+      'FYP-1 supports upper-body categories only: tshirt, shirt, hoodie, polo, jacket.'
     );
   }
 

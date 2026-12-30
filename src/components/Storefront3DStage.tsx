@@ -66,6 +66,7 @@ interface Storefront3DStageProps {
 const CATEGORIES: { id: CategoryFilter; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'tshirt', label: 'T-Shirts' },
+  { id: 'shirt', label: 'Shirts' },
   { id: 'hoodie', label: 'Hoodies' },
   { id: 'polo', label: 'Polos' },
   { id: 'jacket', label: 'Jackets' },

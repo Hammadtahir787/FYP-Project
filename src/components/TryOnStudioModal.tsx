@@ -5,6 +5,7 @@ import {
   Camera,
   CameraOff,
   Check,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -51,7 +52,12 @@ import {
   type TrackedPose,
 } from '../ar/poseTracker';
 import {
+  cmToInches,
   DEFAULT_USER_HEIGHT_CM,
+  getPakistaniTailorSize,
+  getPakistaniTailorSlipForSize,
+  PAKISTANI_TAILOR_SIZES,
+  type TailorFitMode,
   toAvailableCatalogSize,
 } from '../ar/sizeEstimator';
 import {
@@ -145,6 +151,8 @@ export function TryOnStudioModal({
   const [scaleAdjust, setScaleAdjust] = useState(1.0);
   const [yOffsetPx, setYOffsetPx] = useState(0);
   const [heightCm, setHeightCm] = useState(DEFAULT_USER_HEIGHT_CM);
+  const [tailorFitMode, setTailorFitMode] = useState<TailorFitMode>('tailored');
+  const [tailorSlipCopied, setTailorSlipCopied] = useState(false);
 
   // Custom GLB state
   const [customGlbName, setCustomGlbName] = useState<string | null>(null);
@@ -161,6 +169,7 @@ export function TryOnStudioModal({
     }
   });
   const [showTokenInput, setShowTokenInput] = useState(false);
+  const [serverHasHfToken, setServerHasHfToken] = useState(false);
   const [capturedPersonUrl, setCapturedPersonUrl] = useState<string | null>(null);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiProgress, setAiProgress] = useState<VtonProgress | null>(null);
@@ -193,14 +202,55 @@ export function TryOnStudioModal({
   const activeSize = selectedSizes[activeProduct.id] ?? 'M';
   const currentGarmentKey = `${activeProduct.id}:${activeColor.hex}`;
 
+  const tailorRecommendation = useMemo(
+    () =>
+      tailorSnapshot.measurement
+        ? getPakistaniTailorSize(
+            tailorSnapshot.measurement.shoulderCm,
+            heightCm,
+            tailorFitMode
+          )
+        : null,
+    [tailorSnapshot.measurement, heightCm, tailorFitMode]
+  );
+
+  const effectiveRecommendedSize =
+    tailorRecommendation?.size ??
+    tailorSnapshot.measurement?.recommendedSize ??
+    null;
+
+  const activeTailorSlip = useMemo(
+    () => getPakistaniTailorSlipForSize(activeSize, heightCm, tailorFitMode),
+    [activeSize, heightCm, tailorFitMode]
+  );
+
   const fitProfile = useMemo(
     () =>
       computeFitProfile(
         activeSize,
-        tailorSnapshot.measurement?.recommendedSize ?? null
+        effectiveRecommendedSize,
+        tailorSnapshot.measurement?.scaleMethod,
+        tailorFitMode
       ),
-    [activeSize, tailorSnapshot.measurement]
+    [activeSize, effectiveRecommendedSize, tailorSnapshot.measurement?.scaleMethod, tailorFitMode]
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/vton')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; serverHasToken?: boolean } | null) => {
+        if (!cancelled && data?.ok && data.serverHasToken) {
+          setServerHasHfToken(true);
+        }
+      })
+      .catch(() => {
+        // Ignore offline/unavailable check
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const isStaticAiStage =
     isGeneratingAi ||
@@ -227,6 +277,7 @@ export function TryOnStudioModal({
   const showSkeletonRef = useRef(showSkeleton);
   const fitAdjustRef = useRef({ scaleAdjust, yOffsetPx });
   const heightCmRef = useRef(heightCm);
+  const tailorFitModeRef = useRef<TailorFitMode>(tailorFitMode);
   const isStaticAiStageRef = useRef(isStaticAiStage);
   const productsRef = useRef(products);
   const onSelectSizeRef = useRef(onSelectSize);
@@ -296,6 +347,10 @@ export function TryOnStudioModal({
   useEffect(() => {
     heightCmRef.current = heightCm;
   }, [heightCm]);
+
+  useEffect(() => {
+    tailorFitModeRef.current = tailorFitMode;
+  }, [tailorFitMode]);
 
   useEffect(() => {
     isStaticAiStageRef.current = isStaticAiStage;
@@ -635,7 +690,8 @@ export function TryOnStudioModal({
             const snapshot = tailorMachineRef.current.update(
               currentPose,
               heightCmRef.current,
-              now
+              now,
+              tailorFitModeRef.current
             );
 
             // Auto-default catalog sizes to locked recommended_size once when measurement locks
@@ -644,7 +700,11 @@ export function TryOnStudioModal({
               snapshot.measurement !== lastLockedMeasurementRef.current
             ) {
               lastLockedMeasurementRef.current = snapshot.measurement;
-              const recSize = snapshot.measurement.recommendedSize;
+              const recSize = getPakistaniTailorSize(
+                snapshot.measurement.shoulderCm,
+                heightCmRef.current,
+                tailorFitModeRef.current
+              ).size;
               for (const prod of productsRef.current) {
                 onSelectSizeRef.current(
                   prod.id,
@@ -657,7 +717,12 @@ export function TryOnStudioModal({
                 activeProd.sizes
               );
               activeSizeRef.current = nextCatalogSize;
-              fitProfileRef.current = computeFitProfile(nextCatalogSize, recSize);
+              fitProfileRef.current = computeFitProfile(
+                nextCatalogSize,
+                recSize,
+                snapshot.measurement.scaleMethod,
+                tailorFitModeRef.current
+              );
             }
 
             const { scaleAdjust: sAdj, yOffsetPx: yOff } = fitAdjustRef.current;
@@ -667,9 +732,19 @@ export function TryOnStudioModal({
               !snapshot.awaitingConfirmation &&
               !snapshot.poseLostDuringTryOn;
 
+            const loopRecSize = snapshot.measurement
+              ? getPakistaniTailorSize(
+                  snapshot.measurement.shoulderCm,
+                  heightCmRef.current,
+                  tailorFitModeRef.current
+                ).size
+              : null;
+
             const activeFitProfile = computeFitProfile(
               activeSizeRef.current,
-              snapshot.measurement?.recommendedSize ?? null
+              loopRecSize,
+              snapshot.measurement?.scaleMethod,
+              tailorFitModeRef.current
             );
 
             if (custom3dModeRef.current) {
@@ -702,14 +777,7 @@ export function TryOnStudioModal({
                 });
               }
             } else {
-              // Synchronized Full-3D Volumetric WebGL Garment + Segmentation Occlusion
-              scene.updatePose(currentPose, {
-                visible: allowGarmentRender && renderModeRef.current === '3d',
-                scaleAdjust: sAdj,
-                yOffsetPx: yOff,
-                sleeveType: activeProductRef.current.sleeve_type,
-                fitProfile: activeFitProfile,
-              });
+              // Exact Landmark-Pinned Subdivided Articulated Mesh + Skin-Only Occlusion
               const liveCtx = liveCanvas.getContext('2d');
               if (liveCtx) {
                 clothReplacer.processAndRender(
@@ -723,6 +791,7 @@ export function TryOnStudioModal({
                   {
                     enabled: allowGarmentRender,
                     mirrored,
+                    productId: activeProductRef.current.id,
                     garmentType: activeProductRef.current.category,
                     sleeveType: activeProductRef.current.sleeve_type,
                     colorHex: activeColorRef.current.hex,
@@ -733,12 +802,8 @@ export function TryOnStudioModal({
                     scaleAdjust: sAdj,
                     yOffsetPx: yOff,
                     showSkeleton: showSkeletonRef.current,
-                    threeCanvas:
-                      allowGarmentRender && renderModeRef.current === '3d'
-                        ? scene.getCanvas()
-                        : null,
-                    onSampleAmbient: (r, g, b) =>
-                      scene.updateAmbientLighting(r, g, b),
+                    threeCanvas: null,
+                    onSampleAmbient: undefined,
                   }
                 );
               }
@@ -758,7 +823,8 @@ export function TryOnStudioModal({
               snapshot.stage !== lastStageSeen ||
               snapshot.awaitingConfirmation !== lastAwaitingSeen;
 
-            if (stageChanged || now - lastUiSync >= 120) {
+            // Throttle React UI telemetry updates to ~4 Hz so RAF render loop never triggers per-frame re-renders
+            if (stageChanged || now - lastUiSync >= 240) {
               lastUiSync = now;
               lastStageSeen = snapshot.stage;
               lastAwaitingSeen = snapshot.awaitingConfirmation;
@@ -827,6 +893,73 @@ export function TryOnStudioModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleRemeasure, onClose, stopCamera]);
 
+  const handleToggleTailorFitMode = () => {
+    const nextMode: TailorFitMode =
+      tailorFitMode === 'tailored' ? 'regular' : 'tailored';
+    setTailorFitMode(nextMode);
+    if (tailorSnapshot.measurement) {
+      const nextRec = getPakistaniTailorSize(
+        tailorSnapshot.measurement.shoulderCm,
+        heightCm,
+        nextMode
+      ).size;
+      const mappedCatalogSize = toAvailableCatalogSize(
+        nextRec,
+        activeProduct.sizes
+      );
+      onSelectSize(activeProduct.id, mappedCatalogSize);
+    }
+  };
+
+  const handleCopyTailorSlip = async () => {
+    const measuredLine = tailorSnapshot.measurement
+      ? `Body Shoulder: ${tailorSnapshot.measurement.shoulderCm.toFixed(1)} cm (${cmToInches(
+          tailorSnapshot.measurement.shoulderCm
+        ).toFixed(1)}") | Recommended Size: ${effectiveRecommendedSize ?? activeTailorSlip.size}\n`
+      : '';
+
+    const slipText =
+      `VTON Smart Tailor Slip (Size ${activeTailorSlip.size} · ${activeTailorSlip.fitLabel})\n` +
+      `Height: ${Math.round(heightCm)} cm | ${measuredLine}` +
+      `Teera (Shoulder): ${activeTailorSlip.teeraRange}\n` +
+      `Chaati (Chest): ${activeTailorSlip.chestRange}\n` +
+      `Lambai (Kameez): ${activeTailorSlip.kameezLength}\n` +
+      `Shalwar: ${activeTailorSlip.shalwarLength}\n` +
+      `Gala (Collar): ${activeTailorSlip.collar}`;
+
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(slipText);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = slipText;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        copied = true;
+      } catch {
+        // Ignore
+      }
+      document.body.removeChild(ta);
+    }
+
+    if (copied) {
+      setTailorSlipCopied(true);
+      window.setTimeout(() => setTailorSlipCopied(false), 2000);
+    }
+  };
+
   const handleClose = () => {
     vtonAbortRef.current?.abort();
     stopCamera();
@@ -838,9 +971,11 @@ export function TryOnStudioModal({
     if (!videoEl || videoEl.videoWidth <= 0 || videoEl.readyState < 2) {
       return null;
     }
-    const { width: stageW } = stageSizeRef.current;
-    const targetW = Math.max(640, stageW);
-    const targetH = Math.round((targetW * 3) / 4);
+    const { width: stageW, height: stageH } = stageSizeRef.current;
+    const safeStageW = Math.max(1, stageW);
+    const safeStageH = Math.max(1, stageH);
+    const targetW = Math.min(960, Math.max(640, safeStageW));
+    const targetH = Math.round((targetW * safeStageH) / safeStageW);
 
     const out = document.createElement('canvas');
     out.width = targetW;
@@ -1625,8 +1760,13 @@ export function TryOnStudioModal({
                             <p className="mt-2 text-base font-bold text-white">
                               Shoulder Width:{' '}
                               {tailorSnapshot.measurement.shoulderCm.toFixed(1)}{' '}
-                              cm | Recommended Size:{' '}
-                              {tailorSnapshot.measurement.recommendedSize}
+                              cm (
+                              {cmToInches(
+                                tailorSnapshot.measurement.shoulderCm
+                              ).toFixed(1)}
+                              &Prime;) | Recommended Size:{' '}
+                              {effectiveRecommendedSize ??
+                                tailorSnapshot.measurement.recommendedSize}
                             </p>
                             <p className="mt-1 text-[11px] text-slate-300">
                               Calibrated via{' '}
@@ -1713,8 +1853,13 @@ export function TryOnStudioModal({
                             <div className="pointer-events-none rounded-xl bg-slate-950/85 px-3 py-1.5 text-[11px] font-semibold text-white ring-1 ring-white/15 backdrop-blur-md">
                               Shoulder Width:{' '}
                               {tailorSnapshot.measurement.shoulderCm.toFixed(1)}{' '}
-                              cm | Recommended Size:{' '}
-                              {tailorSnapshot.measurement.recommendedSize}
+                              cm (
+                              {cmToInches(
+                                tailorSnapshot.measurement.shoulderCm
+                              ).toFixed(1)}
+                              &Prime;) | Recommended Size:{' '}
+                              {effectiveRecommendedSize ??
+                                tailorSnapshot.measurement.recommendedSize}
                             </div>
                             <button
                               type="button"
@@ -1824,8 +1969,13 @@ export function TryOnStudioModal({
                 tailorSnapshot.measurement && (
                   <div className="flex items-center gap-1.5">
                     <span className="rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-teal-300">
-                      {tailorSnapshot.measurement.shoulderCm.toFixed(1)} cm ·{' '}
-                      {tailorSnapshot.measurement.recommendedSize}
+                      {tailorSnapshot.measurement.shoulderCm.toFixed(1)} cm (
+                      {cmToInches(
+                        tailorSnapshot.measurement.shoulderCm
+                      ).toFixed(1)}
+                      &Prime;) ·{' '}
+                      {effectiveRecommendedSize ??
+                        tailorSnapshot.measurement.recommendedSize}
                     </span>
                     <button
                       type="button"
@@ -2129,7 +2279,11 @@ export function TryOnStudioModal({
                     className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline"
                   >
                     <KeyRound className="h-3 w-3" />
-                    {hfToken ? 'HF Token Set' : 'Optional HF Token'}
+                    {hfToken
+                      ? 'HF Token Set'
+                      : serverHasHfToken
+                        ? 'Server HF Token Ready'
+                        : 'Optional HF Token'}
                   </button>
                 </div>
 
@@ -2143,7 +2297,7 @@ export function TryOnStudioModal({
                     className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
                   >
                     <option value="auto">
-                      Auto (IDM-VTON Free / Qwen Lightning w/ Token)
+                      Auto (IDM-VTON · Leffa w/ HF Priority)
                     </option>
                     <option value="idm-vton">IDM-VTON (ECCV 2024 · No Token)</option>
                     <option value="leffa">Leffa (CVPR 2025 SOTA)</option>
@@ -2340,27 +2494,49 @@ export function TryOnStudioModal({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-slate-900">
                         Shoulder Width:{' '}
-                        {tailorSnapshot.measurement.shoulderCm.toFixed(1)} cm |
-                        Recommended Size:{' '}
-                        {tailorSnapshot.measurement.recommendedSize}
+                        {tailorSnapshot.measurement.shoulderCm.toFixed(1)} cm (
+                        {cmToInches(
+                          tailorSnapshot.measurement.shoulderCm
+                        ).toFixed(1)}
+                        &Prime;) | Recommended Size:{' '}
+                        {effectiveRecommendedSize ??
+                          tailorSnapshot.measurement.recommendedSize}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                          fitProfile.isTooTight
-                            ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400'
-                            : fitProfile.status === 'loose'
-                              ? 'bg-sky-100 text-sky-900 ring-1 ring-sky-400'
-                              : 'bg-emerald-100 text-emerald-900 ring-1 ring-emerald-400'
-                        }`}
-                      >
-                        {fitProfile.isTooTight && (
-                          <AlertTriangle className="h-3 w-3" />
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleToggleTailorFitMode}
+                          title="Click to toggle between Tailored Body Fit and Regular Fit (+1.2cm ease & +2&quot; chest)"
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+                            tailorFitMode === 'regular'
+                              ? 'bg-teal-700 text-white ring-1 ring-teal-800 hover:bg-teal-800'
+                              : 'bg-emerald-100 text-emerald-900 ring-1 ring-emerald-400 hover:bg-emerald-200'
+                          }`}
+                        >
+                          {tailorFitMode === 'regular'
+                            ? 'Regular Fit'
+                            : 'Tailored Body Fit'}
+                        </button>
+
+                        {(fitProfile.isTooTight ||
+                          fitProfile.status === 'loose') && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              fitProfile.isTooTight
+                                ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400'
+                                : 'bg-sky-100 text-sky-900 ring-1 ring-sky-400'
+                            }`}
+                          >
+                            {fitProfile.isTooTight && (
+                              <AlertTriangle className="h-3 w-3" />
+                            )}
+                            {fitProfile.badgeText}
+                          </span>
                         )}
-                        {fitProfile.badgeText}
-                      </span>
+                      </div>
 
                       {stream && (
                         <button
@@ -2375,24 +2551,40 @@ export function TryOnStudioModal({
                     </div>
                   </div>
                 ) : (
-                  <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-                    {tailorSnapshot.stage === 'BODY_MEASUREMENT'
-                      ? `Scanning upper-body & waist (${tailorSnapshot.scanSamples}/${tailorSnapshot.scanTargetSamples} frames)...`
-                      : POSTURE_PROMPT_MESSAGE}
-                  </p>
+                  <div className="mt-2 space-y-1.5">
+                    <p className="text-[11px] leading-relaxed text-slate-600">
+                      {tailorSnapshot.stage === 'BODY_MEASUREMENT'
+                        ? `Scanning upper-body & waist (${tailorSnapshot.scanSamples}/${tailorSnapshot.scanTargetSamples} frames)...`
+                        : POSTURE_PROMPT_MESSAGE}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleToggleTailorFitMode}
+                        title="Click to toggle between Tailored Body Fit and Regular Fit (+1.2cm ease & +2&quot; chest)"
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+                          tailorFitMode === 'regular'
+                            ? 'bg-teal-700 text-white ring-1 ring-teal-800 hover:bg-teal-800'
+                            : 'bg-emerald-100 text-emerald-900 ring-1 ring-emerald-400 hover:bg-emerald-200'
+                        }`}
+                      >
+                        {tailorFitMode === 'regular'
+                          ? 'Regular Fit'
+                          : 'Tailored Body Fit'}
+                      </button>
+                      <span className="text-[10px] font-medium text-teal-800/80">
+                        {tailorFitMode === 'regular'
+                          ? '+1.2cm ease · +2" chest'
+                          : 'Click fit pill to toggle ease'}
+                      </span>
+                    </div>
+                  </div>
                 )}
 
-                <div
-                  className={`mt-2.5 grid gap-1.5 ${
-                    activeProduct.sizes.length >= 5
-                      ? 'grid-cols-5'
-                      : 'grid-cols-4'
-                  }`}
-                >
-                  {activeProduct.sizes.map((size) => {
+                <div className="mt-2.5 grid grid-cols-5 gap-1.5">
+                  {PAKISTANI_TAILOR_SIZES.map((size) => {
                     const isSelected = size === activeSize;
-                    const isRecommended =
-                      tailorSnapshot.measurement?.recommendedSize === size;
+                    const isRecommended = effectiveRecommendedSize === size;
                     return (
                       <button
                         key={size}
@@ -2417,6 +2609,80 @@ export function TryOnStudioModal({
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Darzi / Pakistani Tailor Measurement Slip (Inches) */}
+                <div className="mt-2.5 rounded-lg border border-teal-200/90 bg-white/95 p-2.5 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2 border-b border-teal-100 pb-1.5">
+                    <div className="min-w-0">
+                      <span className="block truncate text-[11px] font-bold text-teal-950">
+                        Darzi / Tailor Slip · Size {activeTailorSlip.size}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        {activeTailorSlip.fitLabel} · Height{' '}
+                        {Math.round(heightCm)} cm
+                        {activeTailorSlip.heightAdjustmentIn !== 0
+                          ? ` (${
+                              activeTailorSlip.heightAdjustmentIn > 0 ? '+' : ''
+                            }${activeTailorSlip.heightAdjustmentIn}" length)`
+                          : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyTailorSlip()}
+                      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition ${
+                        tailorSlipCopied
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border-teal-200 bg-teal-50/70 text-teal-800 hover:bg-teal-100'
+                      }`}
+                    >
+                      {tailorSlipCopied ? (
+                        <>
+                          <Check className="h-3 w-3" />
+                          Copied!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          Copy Tailor Slip
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                    <div className="col-span-2 flex items-center justify-between gap-2 rounded bg-teal-50/60 px-2 py-1">
+                      <span className="text-slate-600">Teera (Shoulder)</span>
+                      <span className="shrink-0 whitespace-nowrap font-bold text-slate-900 tabular-nums">
+                        {activeTailorSlip.teeraRange}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 rounded bg-teal-50/60 px-2 py-1">
+                      <span className="text-slate-600">Chaati (Chest)</span>
+                      <span className="shrink-0 whitespace-nowrap font-bold text-slate-900 tabular-nums">
+                        {activeTailorSlip.chestRange}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 rounded bg-teal-50/60 px-2 py-1">
+                      <span className="text-slate-600">Gala (Collar)</span>
+                      <span className="shrink-0 whitespace-nowrap font-bold text-slate-900 tabular-nums">
+                        {activeTailorSlip.collar}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 rounded bg-teal-50/60 px-2 py-1">
+                      <span className="text-slate-600">Lambai (Kameez)</span>
+                      <span className="shrink-0 whitespace-nowrap font-bold text-slate-900 tabular-nums">
+                        {activeTailorSlip.kameezLength}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 rounded bg-teal-50/60 px-2 py-1">
+                      <span className="text-slate-600">Shalwar</span>
+                      <span className="shrink-0 whitespace-nowrap font-bold text-slate-900 tabular-nums">
+                        {activeTailorSlip.shalwarLength}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

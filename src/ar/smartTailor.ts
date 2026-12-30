@@ -6,6 +6,7 @@ import {
   computeCmPerPx,
   DEFAULT_USER_HEIGHT_CM,
   mapShoulderCmToSize,
+  type TailorFitMode,
 } from './sizeEstimator';
 
 export type TailorStage = 'POSTURE_CHECK' | 'BODY_MEASUREMENT' | 'TRY_ON';
@@ -187,7 +188,8 @@ export class SmartTailorStateMachine {
   update(
     pose: TrackedPose | null,
     userHeightCm: number = DEFAULT_USER_HEIGHT_CM,
-    nowMs: number = performance.now()
+    nowMs: number = performance.now(),
+    fitMode: TailorFitMode = 'tailored'
   ): TailorMachineSnapshot {
     const posture = evaluateStandingPosture(pose);
     const heightCm = clampHeightCm(userHeightCm);
@@ -235,7 +237,7 @@ export class SmartTailorStateMachine {
           const avgTorsoHeightPx = average(this.torsoSamples);
           const avgCmPerPx = average(this.cmPerPxSamples);
           const shoulderCm = calculateShoulderCm(avgShoulderPx, avgCmPerPx);
-          const recommendedSize = mapShoulderCmToSize(shoulderCm);
+          const recommendedSize = mapShoulderCmToSize(shoulderCm, fitMode);
 
           this.measurement = {
             avgShoulderPx,

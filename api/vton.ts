@@ -1,10 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleVtonPost } from '../server/vtonProxy.ts';
+import { handleVtonPost, handleVtonStatusGet } from '../server/vtonProxy.ts';
 
 export default function handler(
   req: IncomingMessage,
   res: ServerResponse
 ): void {
+  if (req.method === 'GET') {
+    handleVtonStatusGet(res);
+    return;
+  }
   if (req.method !== 'POST') {
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');

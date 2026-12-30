@@ -25,6 +25,8 @@ export interface BakedAiGarmentLayer {
 const SEGMENTER_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
 const POSE_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+const POSE_FALLBACK_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
 let segmenterPromise: Promise<ImageSegmenter> | null = null;
@@ -69,29 +71,25 @@ async function getImagePoseLandmarker(): Promise<PoseLandmarker> {
 
   imagePosePromise = (async () => {
     const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
-    try {
-      return await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: POSE_MODEL_URL,
-          delegate: 'GPU',
-        },
-        runningMode: 'IMAGE',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.4,
-        minPosePresenceConfidence: 0.4,
-      });
-    } catch {
-      return await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: POSE_MODEL_URL,
-          delegate: 'CPU',
-        },
-        runningMode: 'IMAGE',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.4,
-        minPosePresenceConfidence: 0.4,
-      });
+    for (const url of [POSE_MODEL_URL, POSE_FALLBACK_URL]) {
+      for (const delegate of ['GPU', 'CPU'] as const) {
+        try {
+          return await PoseLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: url,
+              delegate,
+            },
+            runningMode: 'IMAGE',
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.45,
+            minPosePresenceConfidence: 0.45,
+          });
+        } catch {
+          // Try next delegate or fallback model
+        }
+      }
     }
+    throw new Error('Unable to initialize MediaPipe PoseLandmarker.');
   })();
 
   imagePosePromise.catch(() => {
@@ -173,8 +171,9 @@ export async function extractAiGarmentLayer(
       const skinPenalty =
         ((bodySkinArr ? bodySkinArr[i] : 0) +
           (faceSkinArr ? faceSkinArr[i] : 0)) *
-        0.65;
-      const alpha = clamp((clothesP - skinPenalty - 0.16) / 0.52, 0, 1);
+        0.55;
+      // Preserve crisp corners/cuffs while rejecting skin/background overlap
+      const alpha = clamp((clothesP - skinPenalty - 0.1) / 0.48, 0, 1);
       const px = i * 4;
       out[px] = 255;
       out[px + 1] = 255;

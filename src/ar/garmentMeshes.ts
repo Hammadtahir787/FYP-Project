@@ -12,8 +12,14 @@ const threeBackTextureCache = new Map<string, THREE.CanvasTexture>();
 const normalMapCache = new Map<GarmentType, THREE.Texture>();
 const textureLoader = new THREE.TextureLoader();
 
-function getRestArmAngles(type: GarmentType): { left: number; right: number } {
-  if (type === 'tshirt' || type === 'polo') {
+function getRestArmAngles(
+  type: GarmentType,
+  sleeveType?: SleeveType
+): { left: number; right: number } {
+  const isHalf =
+    sleeveType === 'half' ||
+    (!sleeveType && (type === 'tshirt' || type === 'polo'));
+  if (isHalf) {
     return {
       left: Math.PI / 2 + 0.61,
       right: Math.PI / 2 - 0.61,
@@ -132,10 +138,21 @@ function buildVolumetricShellGeometry(isBack: boolean): THREE.PlaneGeometry {
     const upperChest = Math.exp(-Math.pow((vy + 0.18) / 0.32, 2)) * 0.045;
     const drapeRipple = Math.sin(vx * 16 + vy * 5) * 0.006;
 
+    // Anatomical collar recess & slight waist taper so neckline hugs collarbone naturally
+    const collarRecess =
+      Math.exp(-Math.pow(vx / 0.14, 2)) * smoothstep(-0.08, 0.09, vy) * 0.12;
+    const waistTaper =
+      smoothstep(-0.28, -0.58, vy) *
+      (1 - smoothstep(-0.62, -0.82, vy)) *
+      (1 - smoothstep(0.05, 0.25, Math.abs(vx))) *
+      0.035;
+
     const frontZ =
       cylinderZ * (1 - sleeveWeight * 0.65) +
       sleeveArch * sleeveWeight +
-      upperChest * (1 - sleeveWeight * 0.5) +
+      upperChest * (1 - sleeveWeight * 0.5) -
+      collarRecess -
+      waistTaper +
       drapeRipple;
 
     // Back shell wraps behind the body to form a closed 3D garment volume
@@ -222,7 +239,7 @@ export function deformGarmentMesh(
   type: GarmentType,
   sleeveType: SleeveType = type === 'tshirt' || type === 'polo' ? 'half' : 'full'
 ): void {
-  const restAngles = getRestArmAngles(type);
+  const restAngles = getRestArmAngles(type, sleeveType);
   const sleeveTargets = computeSleeveTargets(pose, sleeveType);
 
   const leftUpperAngle = Math.atan2(
@@ -332,10 +349,12 @@ export function deformGarmentMesh(
     const elbowRX = 0.36;
     const elbowY = -0.38;
 
-    const leftThetaEff = isBack ? -rawLeftTheta : rawLeftTheta;
-    const rightThetaEff = isBack ? -rawRightTheta : rawRightTheta;
-    const leftForeEff = isBack ? -rawLeftForeTheta : rawLeftForeTheta;
-    const rightForeEff = isBack ? -rawRightForeTheta : rawRightForeTheta;
+    const worldFlipped = Math.abs(pose.yawAngle) > Math.PI * 0.5;
+    const flipMirror = isBack !== worldFlipped;
+    const leftThetaEff = flipMirror ? -rawLeftTheta : rawLeftTheta;
+    const rightThetaEff = flipMirror ? -rawRightTheta : rawRightTheta;
+    const leftForeEff = flipMirror ? -rawLeftForeTheta : rawLeftForeTheta;
+    const rightForeEff = flipMirror ? -rawRightForeTheta : rawRightForeTheta;
 
     for (let i = 0; i < count; i++) {
       const idx = i * 3;
@@ -349,17 +368,16 @@ export function deformGarmentMesh(
 
       const maxSleeveY = sleeveType === 'full' ? -0.82 : -0.42;
 
-      // Note: back mesh is rotated 180 deg around Y, so its -X corresponds to user's right (+X) and +Z to -Z
-      const onLeftVisual = isBack ? rx > 0.22 : rx < -0.22;
-      const onRightVisual = isBack ? rx < -0.22 : rx > 0.22;
+      const onLeftVisual = flipMirror ? rx > 0.22 : rx < -0.22;
+      const onRightVisual = flipMirror ? rx < -0.22 : rx > 0.22;
       const absRx = Math.abs(rx);
 
       if (onLeftVisual && ry > maxSleeveY) {
         const w =
           smoothstep(0.22, 0.32, absRx) *
           (sleeveType === 'full' ? 1 : smoothstep(-0.42, -0.26, ry));
-        const pLX = isBack ? -pivotLX : pivotLX;
-        const eLX = isBack ? -elbowLX : elbowLX;
+        const pLX = flipMirror ? -pivotLX : pivotLX;
+        const eLX = flipMirror ? -elbowLX : elbowLX;
         if (Math.abs(leftThetaEff) > 0.005) {
           const theta = leftThetaEff * w;
           const c = Math.cos(theta);
@@ -396,13 +414,13 @@ export function deformGarmentMesh(
           (sleeveType === 'full'
             ? pose.leftElbowZ * (1 - armProgress * 0.5) + leftEndZ * (armProgress * 0.5)
             : leftEndZ * armProgress) * 0.28;
-        nz = rz + (isBack ? -zShift : zShift) * w;
+        nz = rz + (flipMirror ? -zShift : zShift) * w;
       } else if (onRightVisual && ry > maxSleeveY) {
         const w =
           smoothstep(0.22, 0.32, absRx) *
           (sleeveType === 'full' ? 1 : smoothstep(-0.42, -0.26, ry));
-        const pRX = isBack ? -pivotRX : pivotRX;
-        const eRX = isBack ? -elbowRX : elbowRX;
+        const pRX = flipMirror ? -pivotRX : pivotRX;
+        const eRX = flipMirror ? -elbowRX : elbowRX;
         if (Math.abs(rightThetaEff) > 0.005) {
           const theta = rightThetaEff * w;
           const c = Math.cos(theta);
@@ -438,10 +456,10 @@ export function deformGarmentMesh(
           (sleeveType === 'full'
             ? pose.rightElbowZ * (1 - armProgress * 0.5) + rightEndZ * (armProgress * 0.5)
             : rightEndZ * armProgress) * 0.28;
-        nz = rz + (isBack ? -zShift : zShift) * w;
+        nz = rz + (flipMirror ? -zShift : zShift) * w;
       } else if (ry < -0.15 && absRx < 0.26) {
         const swayW = smoothstep(-0.15, -0.75, ry);
-        nx = rx + (isBack ? -hipSway : hipSway) * 0.24 * swayW;
+        nx = rx + (flipMirror ? -hipSway : hipSway) * 0.24 * swayW;
       }
 
       arr[idx] = nx;

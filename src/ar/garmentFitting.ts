@@ -1,5 +1,6 @@
 import type { RecommendedSize, SleeveType } from '../types/product';
 import type { Point2D, TrackedPose } from './poseTracker';
+import type { TailorFitMode } from './sizeEstimator';
 
 export type FitStatus = 'recommended' | 'loose' | 'tight';
 
@@ -34,16 +35,21 @@ const SIZE_ORDER: Record<string, number> = {
 
 export function computeFitProfile(
   selectedSize: string,
-  recommendedSize: RecommendedSize | null
+  recommendedSize: RecommendedSize | null,
+  scaleMethod?: 'ankle-nose' | 'head-eye-fallback',
+  fitMode: TailorFitMode = 'tailored'
 ): FitProfile {
-  if (!recommendedSize) {
+  const regularEase = fitMode === 'regular' ? 0.04 : 0;
+  const fitLabel = fitMode === 'regular' ? 'Regular Fit' : 'Tailored Body Fit';
+
+  if (!recommendedSize || scaleMethod === 'head-eye-fallback') {
     return {
       status: 'recommended',
       selectedSize,
-      recommendedSize: null,
-      widthScale: 1.08,
+      recommendedSize: scaleMethod === 'head-eye-fallback' ? null : recommendedSize,
+      widthScale: 1.0 + regularEase,
       torsoDropScale: 1.0,
-      badgeText: 'Tailored Fit',
+      badgeText: fitLabel,
       isTooTight: false,
     };
   }
@@ -57,9 +63,9 @@ export function computeFitProfile(
       status: 'recommended',
       selectedSize,
       recommendedSize,
-      widthScale: 1.08,
+      widthScale: 1.0 + regularEase,
       torsoDropScale: 1.0,
-      badgeText: 'Recommended Fit',
+      badgeText: fitLabel,
       isTooTight: false,
     };
   }
@@ -70,8 +76,8 @@ export function computeFitProfile(
       status: 'loose',
       selectedSize,
       recommendedSize,
-      widthScale: 1.18 + extraStep * 0.05,
-      torsoDropScale: 1.07 + extraStep * 0.04,
+      widthScale: 1.05 + extraStep * 0.03 + regularEase,
+      torsoDropScale: 1.03 + extraStep * 0.02,
       badgeText: 'Loose Fit',
       isTooTight: false,
     };
@@ -82,8 +88,8 @@ export function computeFitProfile(
     status: 'tight',
     selectedSize,
     recommendedSize,
-    widthScale: Math.max(0.9, 0.98 - tightStep * 0.04),
-    torsoDropScale: Math.max(0.84, 0.92 - tightStep * 0.04),
+    widthScale: Math.max(0.91, 0.95 - tightStep * 0.03 + regularEase),
+    torsoDropScale: Math.max(0.9, 0.95 - tightStep * 0.02),
     badgeText: `Too Tight — Recommended: ${recommendedSize}`,
     isTooTight: true,
   };
@@ -125,15 +131,15 @@ export function computeSleeveTargets(
     );
 
   if (sleeveType === 'half') {
-    // Half-sleeve termination strictly at 72% along shoulder -> elbow vector; wrists (15, 16) are never used.
+    // Half-sleeve termination strictly at 42% mid-bicep along shoulder -> elbow vector; wrists (15, 16) are never used.
     const leftSleeveEnd: Point2D = {
-      x: pose.leftShoulder.x + 0.72 * (leftElbow.x - pose.leftShoulder.x),
-      y: pose.leftShoulder.y + 0.72 * (leftElbow.y - pose.leftShoulder.y),
+      x: pose.leftShoulder.x + 0.42 * (leftElbow.x - pose.leftShoulder.x),
+      y: pose.leftShoulder.y + 0.42 * (leftElbow.y - pose.leftShoulder.y),
       visibility: Math.min(pose.leftShoulder.visibility, leftElbow.visibility),
     };
     const rightSleeveEnd: Point2D = {
-      x: pose.rightShoulder.x + 0.72 * (rightElbow.x - pose.rightShoulder.x),
-      y: pose.rightShoulder.y + 0.72 * (rightElbow.y - pose.rightShoulder.y),
+      x: pose.rightShoulder.x + 0.42 * (rightElbow.x - pose.rightShoulder.x),
+      y: pose.rightShoulder.y + 0.42 * (rightElbow.y - pose.rightShoulder.y),
       visibility: Math.min(
         pose.rightShoulder.visibility,
         rightElbow.visibility

@@ -160,6 +160,25 @@ export function GarmentPreview({
           />
         </g>
       )}
+      {type === 'shirt' && (
+        <g>
+          <path
+            d="M88 44 L152 44 L184 58 L214 148 L190 158 L170 98 L172 198 L68 198 L70 98 L50 158 L26 148 L56 58 Z"
+            fill={colorHex}
+            stroke={outline}
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M86 44 L106 68 L120 56 L134 68 L154 44 C142 36, 98 36, 86 44 Z"
+            fill={highlight}
+            stroke={outline}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <line x1="120" y1="56" x2="120" y2="196" stroke={stitch} strokeWidth="1.6" strokeDasharray="3 3" />
+        </g>
+      )}
       {type === 'jacket' && (
         <g>
           <path

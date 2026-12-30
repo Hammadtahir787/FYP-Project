@@ -70,6 +70,7 @@ function draw2DGarment(
   }
 
   ctx.save();
+  ctx.globalAlpha = 1.0;
   ctx.shadowColor = 'rgba(2, 6, 23, 0.32)';
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 6;
@@ -82,6 +83,7 @@ function draw2DGarment(
     fitProfile,
     scaleAdjust,
     yOffsetPx,
+    alpha: 1.0,
   });
   ctx.restore();
 }

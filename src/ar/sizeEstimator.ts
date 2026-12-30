@@ -3,6 +3,110 @@ import type { TrackedPose } from './poseTracker';
 
 export const DEFAULT_USER_HEIGHT_CM = 172.0;
 
+export type TailorFitMode = 'tailored' | 'regular';
+export type PakistaniSizeKey = 'S' | 'M' | 'L' | 'XL' | 'XXL';
+
+export const PAKISTANI_TAILOR_SIZES: PakistaniSizeKey[] = [
+  'S',
+  'M',
+  'L',
+  'XL',
+  'XXL',
+];
+
+export interface PakistaniTailorChartEntry {
+  size: PakistaniSizeKey;
+  maxBodyShoulderCm: number;
+  teeraMinIn: number;
+  teeraMaxIn: number;
+  chestMinIn: number;
+  chestMaxIn: number;
+  baseKameezIn: number;
+  baseShalwarIn: number;
+  collarIn: number;
+}
+
+export const PAKISTANI_TAILOR_CHART: readonly PakistaniTailorChartEntry[] = [
+  {
+    size: 'S',
+    maxBodyShoulderCm: 43.0,
+    teeraMinIn: 17.0,
+    teeraMaxIn: 17.5,
+    chestMinIn: 40,
+    chestMaxIn: 42,
+    baseKameezIn: 40,
+    baseShalwarIn: 39,
+    collarIn: 15,
+  },
+  {
+    size: 'M',
+    maxBodyShoulderCm: 45.5,
+    teeraMinIn: 17.75,
+    teeraMaxIn: 18.5,
+    chestMinIn: 43,
+    chestMaxIn: 44,
+    baseKameezIn: 42,
+    baseShalwarIn: 41,
+    collarIn: 16,
+  },
+  {
+    size: 'L',
+    maxBodyShoulderCm: 48.0,
+    teeraMinIn: 18.75,
+    teeraMaxIn: 19.5,
+    chestMinIn: 45,
+    chestMaxIn: 47,
+    baseKameezIn: 44,
+    baseShalwarIn: 43,
+    collarIn: 17,
+  },
+  {
+    size: 'XL',
+    maxBodyShoulderCm: 50.5,
+    teeraMinIn: 19.75,
+    teeraMaxIn: 20.5,
+    chestMinIn: 48,
+    chestMaxIn: 49,
+    baseKameezIn: 45,
+    baseShalwarIn: 44,
+    collarIn: 18,
+  },
+  {
+    size: 'XXL',
+    maxBodyShoulderCm: Number.POSITIVE_INFINITY,
+    teeraMinIn: 20.75,
+    teeraMaxIn: 21.5,
+    chestMinIn: 50,
+    chestMaxIn: 52,
+    baseKameezIn: 46.5,
+    baseShalwarIn: 45,
+    collarIn: 18.5,
+  },
+];
+
+export interface PakistaniTailorSlip {
+  size: PakistaniSizeKey;
+  fitMode: TailorFitMode;
+  fitLabel: 'Tailored Body Fit' | 'Regular Fit';
+  teeraRange: string;
+  chestRange: string;
+  kameezLength: string;
+  shalwarLength: string;
+  collar: string;
+  kameezLengthIn: number;
+  shalwarLengthIn: number;
+  collarIn: number;
+  chestMinIn: number;
+  chestMaxIn: number;
+  heightAdjustmentIn: number;
+}
+
+export interface PakistaniTailorSizeResult extends PakistaniTailorSlip {
+  measuredShoulderCm: number;
+  effectiveShoulderCm: number;
+  shoulderInches: number;
+}
+
 export interface SizeRecommendation {
   size: RecommendedSize;
   confidence: number;
@@ -22,13 +126,98 @@ export function clampHeightCm(heightCm: number): number {
   return Math.max(120, Math.min(220, heightCm));
 }
 
-export function mapShoulderCmToSize(shoulderCm: number): RecommendedSize {
-  if (shoulderCm < 38.0) return 'XS';
-  if (shoulderCm < 42.5) return 'S';
-  if (shoulderCm < 45.5) return 'M';
-  if (shoulderCm < 48.5) return 'L';
-  if (shoulderCm <= 54.0) return 'XL';
-  return 'XXL';
+export function cmToInches(cm: number): number {
+  return Math.round((cm / 2.54) * 10) / 10;
+}
+
+export function formatTailorInches(val: number, decimals?: number): string {
+  if (typeof decimals === 'number') {
+    return `${val.toFixed(decimals)}"`;
+  }
+  return Number.isInteger(val) ? `${val}"` : `${val}"`;
+}
+
+export function computeHeightLengthAdjustmentIn(
+  heightCm: number = DEFAULT_USER_HEIGHT_CM
+): number {
+  const clamped = clampHeightCm(heightCm);
+  // +/- 1 inch for every 5 cm difference from 172 cm baseline, rounded to nearest 0.5"
+  return Math.round(((clamped - DEFAULT_USER_HEIGHT_CM) / 5) * 2) / 2;
+}
+
+export function getPakistaniTailorSlipForSize(
+  sizeInput: string,
+  heightCm: number = DEFAULT_USER_HEIGHT_CM,
+  fitMode: TailorFitMode = 'tailored'
+): PakistaniTailorSlip {
+  const upper = sizeInput.toUpperCase() as PakistaniSizeKey;
+  const entry =
+    PAKISTANI_TAILOR_CHART.find((item) => item.size === upper) ??
+    PAKISTANI_TAILOR_CHART[1];
+
+  const chestEaseIn = fitMode === 'regular' ? 2 : 0;
+  const chestMinIn = entry.chestMinIn + chestEaseIn;
+  const chestMaxIn = entry.chestMaxIn + chestEaseIn;
+
+  const heightAdjustmentIn = computeHeightLengthAdjustmentIn(heightCm);
+  const kameezLengthIn = Math.max(30, entry.baseKameezIn + heightAdjustmentIn);
+  const shalwarLengthIn = Math.max(28, entry.baseShalwarIn + heightAdjustmentIn);
+
+  const teeraMinStr =
+    entry.teeraMinIn % 1 === 0
+      ? entry.teeraMinIn.toFixed(1)
+      : String(entry.teeraMinIn);
+  const teeraMaxStr =
+    entry.teeraMaxIn % 1 === 0
+      ? entry.teeraMaxIn.toFixed(1)
+      : String(entry.teeraMaxIn);
+
+  return {
+    size: entry.size,
+    fitMode,
+    fitLabel: fitMode === 'regular' ? 'Regular Fit' : 'Tailored Body Fit',
+    teeraRange: `${teeraMinStr} - ${teeraMaxStr}"`,
+    chestRange: `${chestMinIn} - ${chestMaxIn}"`,
+    kameezLength: formatTailorInches(kameezLengthIn),
+    shalwarLength: formatTailorInches(shalwarLengthIn),
+    collar: formatTailorInches(entry.collarIn),
+    kameezLengthIn,
+    shalwarLengthIn,
+    collarIn: entry.collarIn,
+    chestMinIn,
+    chestMaxIn,
+    heightAdjustmentIn,
+  };
+}
+
+export function getPakistaniTailorSize(
+  shoulderWidthCm: number,
+  heightCm: number = DEFAULT_USER_HEIGHT_CM,
+  fitMode: TailorFitMode = 'tailored'
+): PakistaniTailorSizeResult {
+  const easeCm = fitMode === 'regular' ? 1.2 : 0;
+  const effectiveShoulderCm = Math.round((shoulderWidthCm + easeCm) * 10) / 10;
+
+  let matchedSize: PakistaniSizeKey = 'XXL';
+  if (effectiveShoulderCm <= 43.0) matchedSize = 'S';
+  else if (effectiveShoulderCm <= 45.5) matchedSize = 'M';
+  else if (effectiveShoulderCm <= 48.0) matchedSize = 'L';
+  else if (effectiveShoulderCm <= 50.5) matchedSize = 'XL';
+
+  const slip = getPakistaniTailorSlipForSize(matchedSize, heightCm, fitMode);
+  return {
+    ...slip,
+    measuredShoulderCm: Math.round(shoulderWidthCm * 10) / 10,
+    effectiveShoulderCm,
+    shoulderInches: cmToInches(shoulderWidthCm),
+  };
+}
+
+export function mapShoulderCmToSize(
+  shoulderCm: number,
+  fitMode: TailorFitMode = 'tailored'
+): RecommendedSize {
+  return getPakistaniTailorSize(shoulderCm, DEFAULT_USER_HEIGHT_CM, fitMode).size;
 }
 
 export function toAvailableCatalogSize(

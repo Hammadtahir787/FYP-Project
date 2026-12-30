@@ -1,4 +1,4 @@
-export type GarmentType = 'tshirt' | 'hoodie' | 'polo' | 'jacket';
+export type GarmentType = 'tshirt' | 'shirt' | 'hoodie' | 'polo' | 'jacket';
 
 export type SleeveType = 'half' | 'full';
 

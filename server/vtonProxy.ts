@@ -1,10 +1,76 @@
+import crypto from 'node:crypto';
 import dns from 'node:dns';
+import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 import { Client, handle_file } from '@gradio/client';
 import type { Plugin } from 'vite';
 
 // Force IPv4 resolution first to avoid broken IPv6 routes on Hugging Face hosts
 dns.setDefaultResultOrder('ipv4first');
+
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 24;
+
+interface CachedVtonEntry {
+  imageDataUrl: string;
+  modelUsed: string;
+  cropTop4x3: boolean;
+  createdAt: number;
+}
+
+const vtonResponseCache = new Map<string, CachedVtonEntry>();
+
+function readEnvFileVar(filePath: string, keyNames: string[]): string {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    const raw = fs.readFileSync(filePath, 'utf8');
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const k = line.slice(0, eq).trim();
+      if (!keyNames.includes(k)) continue;
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1).trim();
+      }
+      if (val) return val;
+    }
+  } catch {
+    // Ignore local env read errors
+  }
+  return '';
+}
+
+export function getServerHfToken(): string {
+  const fromEnv = (
+    process.env.HF_TOKEN ||
+    process.env.HUGGINGFACE_TOKEN ||
+    ''
+  ).trim();
+  if (fromEnv) return fromEnv;
+
+  const cwd = process.cwd();
+  return (
+    readEnvFileVar(path.resolve(cwd, '.env.local'), [
+      'HF_TOKEN',
+      'HUGGINGFACE_TOKEN',
+    ]) ||
+    readEnvFileVar(path.resolve(cwd, '.env'), ['HF_TOKEN', 'HUGGINGFACE_TOKEN'])
+  );
+}
+
+export function handleVtonStatusGet(res: ServerResponse): void {
+  sendJson(res, 200, {
+    ok: true,
+    serverHasToken: Boolean(getServerHfToken()),
+  });
+}
 
 type ProxyProviderId =
   | 'auto'
@@ -201,7 +267,7 @@ async function invokeProvider(
         body.garmentDescription,
         true,
         false,
-        26,
+        36,
         42,
       ];
     } else if (def.id === 'leffa') {
@@ -210,7 +276,7 @@ async function invokeProvider(
         handle_file(personPadded3x4Blob),
         handle_file(garmentBlob),
         false,
-        30,
+        36,
         2.5,
         42,
         'viton_hd',
@@ -286,25 +352,48 @@ export function handleVtonPost(
         'image/jpeg'
       );
       const garmentBlob = base64ToBlob(body.garmentCatalogBase64, 'image/png');
-      const trimmedToken = body.hfToken?.trim();
-      const hasToken = Boolean(trimmedToken && trimmedToken.startsWith('hf_'));
+      const trimmedToken = body.hfToken?.trim() || getServerHfToken();
 
       const chosen = body.provider ?? 'auto';
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            p4: body.person4x3Base64,
+            p3: body.personPadded3x4Base64,
+            g: body.garmentCatalogBase64,
+            d: body.garmentDescription,
+            e: body.editPrompt,
+            c: chosen,
+            l: Boolean(body.isLandscapeWebcam),
+          })
+        )
+        .digest('hex');
+
+      const cached = vtonResponseCache.get(cacheKey);
+      if (cached && Date.now() - cached.createdAt < CACHE_TTL_MS) {
+        if (!clientClosed) {
+          sendJson(res, 200, {
+            ok: true,
+            imageDataUrl: cached.imageDataUrl,
+            modelUsed: cached.modelUsed,
+            cropTop4x3: cached.cropTop4x3,
+            elapsedSeconds: 0.2,
+          });
+        }
+        return;
+      }
+
+      // Always prioritize real garment-conditioned VTON models (IDM-VTON / Leffa)
+      // even when an HF token is present; token provides authenticated ZeroGPU priority.
       const queue: ProviderDef[] =
         chosen === 'auto'
-          ? hasToken
-            ? [
-                PROVIDERS['qwen-lightning'],
-                PROVIDERS['flux-kontext'],
-                PROVIDERS['idm-vton'],
-                PROVIDERS.leffa,
-              ]
-            : [
-                PROVIDERS['idm-vton'],
-                PROVIDERS.leffa,
-                PROVIDERS['qwen-lightning'],
-                PROVIDERS['flux-kontext'],
-              ]
+          ? [
+              PROVIDERS['idm-vton'],
+              PROVIDERS.leffa,
+              PROVIDERS['flux-kontext'],
+              PROVIDERS['qwen-lightning'],
+            ]
           : [PROVIDERS[chosen]];
 
       const errors: string[] = [];
@@ -321,6 +410,14 @@ export function handleVtonPost(
             trimmedToken
           );
           if (clientClosed) return;
+          if (vtonResponseCache.size >= MAX_CACHE_ENTRIES) {
+            const oldestKey = vtonResponseCache.keys().next().value;
+            if (oldestKey) vtonResponseCache.delete(oldestKey);
+          }
+          vtonResponseCache.set(cacheKey, {
+            ...result,
+            createdAt: Date.now(),
+          });
           const elapsedSeconds = Math.max(
             1,
             Math.round((Date.now() - start) / 100) / 10
@@ -366,6 +463,10 @@ function attachVtonMiddleware(
   }
 ): void {
   middlewares.use('/api/vton', (req, res, next) => {
+    if (req.method === 'GET') {
+      handleVtonStatusGet(res);
+      return;
+    }
     if (req.method !== 'POST') {
       next();
       return;

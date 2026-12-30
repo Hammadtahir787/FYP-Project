@@ -589,6 +589,7 @@ export function AdminPanelModal({
                     className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-950 focus:outline-none"
                   >
                     <option value="tshirt">T-Shirt (Upper Body)</option>
+                    <option value="shirt">Shirt (Upper Body)</option>
                     <option value="polo">Polo Shirt (Upper Body)</option>
                     <option value="hoodie">Hoodie (Upper Body)</option>
                     <option value="jacket">Jacket (Upper Body)</option>

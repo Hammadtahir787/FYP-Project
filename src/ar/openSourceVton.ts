@@ -63,6 +63,7 @@ function prepare4x3DataUrl(personCanvas: HTMLCanvasElement): string {
 function preparePadded3x4DataUrl(personCanvas: HTMLCanvasElement): {
   dataUrl: string;
   isLandscape: boolean;
+  cropHeightFrac: number;
 } {
   const targetW = 768;
   const targetH = 1024;
@@ -72,11 +73,17 @@ function preparePadded3x4DataUrl(personCanvas: HTMLCanvasElement): {
   const ctx = out.getContext('2d');
   if (!ctx) throw new Error('2D context unavailable.');
 
+  const aspect =
+    personCanvas.height / Math.max(1, personCanvas.width);
   const isLandscape = personCanvas.width > personCanvas.height;
 
-  if (isLandscape) {
-    // Draw clean 4:3 webcam frame into top 768x576 and extend bottom chest strip so VITON-HD keeps exact scale
-    const topH = 576;
+  if (aspect < 1.25) {
+    // Keep exact upper-body aspect ratio without stretching torso pixels down 400px;
+    // fill below-frame region cleanly with soft studio gradient backdrop.
+    const topH = Math.max(
+      420,
+      Math.min(targetH, Math.round(targetW * aspect))
+    );
     const scale = Math.max(
       targetW / personCanvas.width,
       topH / personCanvas.height
@@ -86,26 +93,18 @@ function preparePadded3x4DataUrl(personCanvas: HTMLCanvasElement): {
     const offsetX = (targetW - drawW) / 2;
     const offsetY = (topH - drawH) / 2;
 
+    const studioGrad = ctx.createLinearGradient(0, topH - 20, 0, targetH);
+    studioGrad.addColorStop(0, '#1e293b');
+    studioGrad.addColorStop(1, '#090d14');
+    ctx.fillStyle = studioGrad;
+    ctx.fillRect(0, 0, targetW, targetH);
+
     ctx.drawImage(personCanvas, offsetX, offsetY, drawW, drawH);
 
-    // Extend bottom 18% chest region smoothly down to 1024px
-    const stripSrcY = Math.max(0, Math.round(personCanvas.height * 0.82));
-    const stripSrcH = Math.max(1, personCanvas.height - stripSrcY);
-    ctx.drawImage(
-      personCanvas,
-      0,
-      stripSrcY,
-      personCanvas.width,
-      stripSrcH,
-      0,
-      topH,
-      targetW,
-      targetH - topH
-    );
-
     return {
-      dataUrl: out.toDataURL('image/jpeg', 0.93),
-      isLandscape: true,
+      dataUrl: out.toDataURL('image/jpeg', 0.94),
+      isLandscape,
+      cropHeightFrac: topH / targetH,
     };
   }
 
@@ -119,8 +118,9 @@ function preparePadded3x4DataUrl(personCanvas: HTMLCanvasElement): {
   const offsetY = (targetH - drawH) / 2;
   ctx.drawImage(personCanvas, offsetX, offsetY, drawW, drawH);
   return {
-    dataUrl: out.toDataURL('image/jpeg', 0.93),
+    dataUrl: out.toDataURL('image/jpeg', 0.94),
     isLandscape: false,
+    cropHeightFrac: 1,
   };
 }
 
@@ -160,40 +160,47 @@ function prepareGarmentCatalogDataUrl(
 
 function buildEditPrompt(req: VtonRequest): string {
   const colorDesc = `${req.colorName} (hex ${req.colorHex})`;
-  let garmentSpecific = '';
+  let detailClause = '';
 
   switch (req.garmentType) {
     case 'hoodie':
-      garmentSpecific =
-        `a ${colorDesc} ${req.fabric} pullover hoodie with a soft draped hood around the neck, metal eyelets, matching drawstrings hanging naturally down the chest, and natural fleece folds`;
+      detailClause =
+        'soft draped hood around the neck, metal eyelets, matching drawstrings hanging naturally, full sleeves, and plush fleece folds';
       break;
     case 'tshirt':
-      garmentSpecific =
-        `a ${colorDesc} ${req.fabric} crewneck t-shirt with a neat ribbed crew collar sitting naturally around the lower neck, short sleeves, and realistic cotton folds`;
+      detailClause =
+        'neat ribbed crew collar sitting cleanly around the lower collarbone, short mid-bicep sleeves leaving forearms exposed, and realistic cotton jersey folds';
+      break;
+    case 'shirt':
+      detailClause =
+        'structured shirt collar sitting neatly around the base of the neck, clean front button placket, and natural woven drape';
       break;
     case 'polo':
-      garmentSpecific =
-        `a ${colorDesc} ${req.fabric} tailored polo shirt with a crisp folded collar, two-button placket sitting naturally on the collarbone, and fine piqué knit texture`;
+      detailClause =
+        'crisp folded polo collar, two-button placket resting on the collarbone, mid-bicep sleeves, and fine piqué knit texture';
       break;
     case 'jacket':
-      garmentSpecific =
-        `a ${colorDesc} ${req.fabric} zipped bomber jacket with a ribbed stand-up collar around the neck, metallic center-front zipper, and subtle nylon twill sheen and creases`;
+      detailClause =
+        'structured stand collar around the neck, clean center-front closure, full sleeves, and subtle twill fabric sheen and creases';
       break;
   }
 
   return (
-    `Edit this webcam photo so the person is wearing ${garmentSpecific} (${req.fit}). ` +
-    `Completely remove and replace the person's existing shirt and collar so their bare neck sits naturally inside the new collar opening with realistic shadows. ` +
-    `Match the exact indoor webcam lighting, soft camera focus, color temperature, and natural film grain. ` +
-    `Keep the person's face, glasses, facial expression, hair, skin tone, pose, and room background 100% identical and untouched.`
+    `Seamless, photorealistic Virtual Try-On of a ${colorDesc} ${req.garmentName} (${req.fit}, ${req.fabric}, ${detailClause}). ` +
+    `Completely replace the person's existing upper-body clothing and old collar with 100% opaque fabric so no underlying shirt shows through, keeping the bare neck natural inside the collar with realistic contact shadows. ` +
+    `Match the webcam's ambient lighting, shadows, color temperature, and focus while keeping face, hair, forearms/hands, pose, and background untouched.`
   );
 }
 
-function cropTop4x3Image(dataUrl: string): Promise<string> {
+function cropTop4x3Image(
+  dataUrl: string,
+  cropHeightFrac = 0.75
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const targetH = Math.min(img.height, Math.round(img.width * 0.75));
+      const safeFrac = Math.max(0.4, Math.min(1, cropHeightFrac));
+      const targetH = Math.min(img.height, Math.round(img.height * safeFrac));
       const canvas = document.createElement('canvas');
       canvas.width = img.width;
       canvas.height = targetH;
@@ -264,11 +271,7 @@ export async function runOpenSourceVton(
         ? 'FLUX.1 Kontext [dev]'
         : req.provider === 'leffa'
           ? 'Leffa (CVPR 2025)'
-          : req.provider === 'idm-vton'
-            ? 'IDM-VTON (ECCV 2024)'
-            : req.hfToken?.trim().startsWith('hf_')
-              ? 'Qwen-Image-Edit Lightning'
-              : 'IDM-VTON (ECCV 2024)';
+          : 'IDM-VTON (ECCV 2024)';
 
   req.onProgress?.({
     stage: 'generating',
@@ -307,9 +310,10 @@ export async function runOpenSourceVton(
     );
   }
 
-  const imageUrl = payload.cropTop4x3
-    ? await cropTop4x3Image(payload.imageDataUrl)
-    : await dataUrlToObjectUrl(payload.imageDataUrl);
+  const imageUrl =
+    payload.cropTop4x3 && padded.cropHeightFrac < 0.98
+      ? await cropTop4x3Image(payload.imageDataUrl, padded.cropHeightFrac)
+      : await dataUrlToObjectUrl(payload.imageDataUrl);
 
   return {
     imageUrl,

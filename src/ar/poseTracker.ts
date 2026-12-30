@@ -38,10 +38,12 @@ export interface TrackedPose {
   neckAnchor: { x: number; y: number };
   hipCenter: { x: number; y: number };
   shoulderWidth: number;
+  shoulderSpan3DPx: number;
   torsoHeight: number;
   rollAngle: number;
   yawAngle: number;
   pitchAngle: number;
+  facingBack: boolean;
   leftElbowZ: number;
   rightElbowZ: number;
   leftWristZ: number;
@@ -68,6 +70,8 @@ export interface RawLandmark {
 
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+const MODEL_FALLBACK_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
 let landmarkerPromise: Promise<PoseLandmarker> | null = null;
 let activeDelegateMode: 'GPU' | 'CPU' = 'GPU';
@@ -85,35 +89,28 @@ export async function getPoseLandmarker(): Promise<PoseLandmarker> {
 
   landmarkerPromise = (async () => {
     const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
-    try {
-      const lm = await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: MODEL_URL,
-          delegate: 'GPU',
-        },
-        runningMode: 'VIDEO',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.45,
-        minPosePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      activeDelegateMode = 'GPU';
-      return lm;
-    } catch {
-      const lm = await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: MODEL_URL,
-          delegate: 'CPU',
-        },
-        runningMode: 'VIDEO',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.45,
-        minPosePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      activeDelegateMode = 'CPU';
-      return lm;
+    for (const modelAssetPath of [MODEL_URL, MODEL_FALLBACK_URL]) {
+      for (const delegate of ['GPU', 'CPU'] as const) {
+        try {
+          const lm = await PoseLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath,
+              delegate,
+            },
+            runningMode: 'VIDEO',
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.45,
+            minPosePresenceConfidence: 0.45,
+            minTrackingConfidence: 0.5,
+          });
+          activeDelegateMode = delegate;
+          return lm;
+        } catch {
+          // Try CPU or fallback lite model
+        }
+      }
     }
+    throw new Error('Failed to load MediaPipe PoseLandmarker model.');
   })();
 
   landmarkerPromise.catch(() => {
@@ -130,15 +127,21 @@ export function detectPoseFrame(
 ): PoseLandmarkerResult {
   lastPoseTimestamp = Math.max(lastPoseTimestamp + 1, Math.round(timestampMs));
 
-  if (typeof document !== 'undefined') {
+  if (typeof document !== 'undefined' && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+    const maxDim = 384;
+    const scale = Math.min(1, maxDim / Math.max(videoEl.videoWidth, videoEl.videoHeight));
+    const targetW = Math.max(64, Math.round(videoEl.videoWidth * scale));
+    const targetH = Math.max(64, Math.round(videoEl.videoHeight * scale));
     if (!fastDetectCanvas) {
       fastDetectCanvas = document.createElement('canvas');
-      fastDetectCanvas.width = 256;
-      fastDetectCanvas.height = 192;
+    }
+    if (fastDetectCanvas.width !== targetW || fastDetectCanvas.height !== targetH) {
+      fastDetectCanvas.width = targetW;
+      fastDetectCanvas.height = targetH;
     }
     const ctx = fastDetectCanvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(videoEl, 0, 0, 256, 192);
+      ctx.drawImage(videoEl, 0, 0, targetW, targetH);
       return landmarker.detectForVideo(fastDetectCanvas, lastPoseTimestamp);
     }
   }
@@ -207,13 +210,20 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
+function lerpAngle(prev: number, next: number, alpha: number): number {
+  let diff = ((next - prev + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return prev + diff * alpha;
+}
+
 function computeNeckAnchor(
   shoulderCenter: { x: number; y: number },
   shoulderWidth: number,
   rollAngle: number,
   chinPoint: Point2D | null
 ): { x: number; y: number } {
-  const lift = 0.13 * shoulderWidth;
+  // Anatomical collar base lifted ~14% of shoulder width perpendicular to shoulder tilt
+  const lift = 0.14 * shoulderWidth;
   const anchorX = shoulderCenter.x + Math.sin(rollAngle) * lift;
   let anchorY = shoulderCenter.y - Math.cos(rollAngle) * lift;
 
@@ -221,6 +231,71 @@ function computeNeckAnchor(
     anchorY = Math.max(anchorY, chinPoint.y + 0.02 * shoulderWidth);
   }
   return { x: anchorX, y: anchorY };
+}
+
+class OneEuroFilter1D {
+  private prevX: number | null = null;
+  private prevDx = 0;
+  private readonly minCutoff: number;
+  private readonly beta: number;
+  private readonly dCutoff: number;
+
+  constructor(minCutoff = 1.4, beta = 0.12, dCutoff = 1.0) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+  }
+
+  reset(): void {
+    this.prevX = null;
+    this.prevDx = 0;
+  }
+
+  private alphaFor(cutoff: number, dtSec: number): number {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / Math.max(1e-3, dtSec));
+  }
+
+  filter(x: number, dtSec: number): number {
+    if (this.prevX === null) {
+      this.prevX = x;
+      this.prevDx = 0;
+      return x;
+    }
+    const rawDx = (x - this.prevX) / Math.max(1e-3, dtSec);
+    const aD = this.alphaFor(this.dCutoff, dtSec);
+    const dx = this.prevDx + aD * (rawDx - this.prevDx);
+    this.prevDx = dx;
+
+    const cutoff = this.minCutoff + this.beta * Math.abs(dx);
+    const a = this.alphaFor(cutoff, dtSec);
+    const next = this.prevX + a * (x - this.prevX);
+    this.prevX = next;
+    return next;
+  }
+}
+
+class OneEuroPointFilter {
+  private fx: OneEuroFilter1D;
+  private fy: OneEuroFilter1D;
+
+  constructor(minCutoff = 1.4, beta = 0.12) {
+    this.fx = new OneEuroFilter1D(minCutoff, beta, 1.0);
+    this.fy = new OneEuroFilter1D(minCutoff, beta, 1.0);
+  }
+
+  reset(): void {
+    this.fx.reset();
+    this.fy.reset();
+  }
+
+  filter(pt: Point2D, dtSec: number): Point2D {
+    return {
+      x: this.fx.filter(pt.x, dtSec),
+      y: this.fy.filter(pt.y, dtSec),
+      visibility: pt.visibility,
+    };
+  }
 }
 
 function lerpNullablePoint(
@@ -289,10 +364,12 @@ export function lerpTrackedPose(
       y: (leftHip.y + rightHip.y) / 2,
     },
     shoulderWidth,
+    shoulderSpan3DPx: lerp(current.shoulderSpan3DPx, target.shoulderSpan3DPx, factor),
     torsoHeight: lerp(current.torsoHeight, target.torsoHeight, factor),
     rollAngle,
-    yawAngle: lerp(current.yawAngle, target.yawAngle, factor),
+    yawAngle: lerpAngle(current.yawAngle, target.yawAngle, factor),
     pitchAngle: lerp(current.pitchAngle, target.pitchAngle, factor),
+    facingBack: target.facingBack,
     leftElbowZ: lerp(current.leftElbowZ, target.leftElbowZ, factor),
     rightElbowZ: lerp(current.rightElbowZ, target.rightElbowZ, factor),
     leftWristZ: lerp(current.leftWristZ, target.leftWristZ, factor),
@@ -316,8 +393,13 @@ export class PoseSmoother {
   private missedFrames = 0;
   private readonly baseAlpha: number;
   private readonly maxMissedBeforeReset: number;
+  private lastTimestampMs: number | null = null;
+  private pointFilters = new Map<string, OneEuroPointFilter>();
+  private yawFilter = new OneEuroFilter1D(1.4, 0.1, 1.0);
+  private pitchFilter = new OneEuroFilter1D(1.4, 0.1, 1.0);
+  private spanFilter = new OneEuroFilter1D(1.4, 0.1, 1.0);
 
-  constructor(baseAlpha = 0.32, maxMissedBeforeReset = 12) {
+  constructor(baseAlpha = 0.34, maxMissedBeforeReset = 12) {
     this.baseAlpha = baseAlpha;
     this.maxMissedBeforeReset = maxMissedBeforeReset;
   }
@@ -325,6 +407,32 @@ export class PoseSmoother {
   reset() {
     this.prev = null;
     this.missedFrames = 0;
+    this.lastTimestampMs = null;
+    for (const f of this.pointFilters.values()) {
+      f.reset();
+    }
+    this.yawFilter.reset();
+    this.pitchFilter.reset();
+    this.spanFilter.reset();
+  }
+
+  private filterPoint(
+    key: string,
+    pt: Point2D | null,
+    dtSec: number,
+    minCutoff = 1.4,
+    beta = 0.12
+  ): Point2D | null {
+    let f = this.pointFilters.get(key);
+    if (!pt) {
+      f?.reset();
+      return null;
+    }
+    if (!f) {
+      f = new OneEuroPointFilter(minCutoff, beta);
+      this.pointFilters.set(key, f);
+    }
+    return f.filter(pt, dtSec);
   }
 
   private staleFallback(): TrackedPose | null {
@@ -373,6 +481,13 @@ export class PoseSmoother {
     }
 
     this.missedFrames = 0;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dtSec =
+      this.lastTimestampMs !== null
+        ? clamp((now - this.lastTimestampMs) / 1000, 0.008, 0.12)
+        : 1 / 30;
+    this.lastTimestampMs = now;
+    void this.baseAlpha;
 
     const mapOpt = (
       idx: number,
@@ -623,7 +738,7 @@ export class PoseSmoother {
     );
     const torsoHeight = Math.max(shoulderWidth * 1.15, rawTorsoHeight);
 
-    // True 3D torso orientation (yaw, pitch) & arm depth from worldLandmarks (with normalized fallback)
+    // True 3D torso orientation (full 360-deg yaw, pitch) & arm depth from worldLandmarks
     const wSrc = worldLandmarks && worldLandmarks.length >= 25 ? worldLandmarks : landmarks;
     const w11 = wSrc[11];
     const w12 = wSrc[12];
@@ -631,15 +746,38 @@ export class PoseSmoother {
     const wScreenR = leftIs11 ? w12 : w11;
 
     const dxWorld = Math.max(
-      worldLandmarks ? 0.08 : 0.04,
+      worldLandmarks ? 0.045 : 0.025,
       Math.hypot(
         (wScreenR?.x ?? 0) - (wScreenL?.x ?? 0),
         (wScreenR?.y ?? 0) - (wScreenL?.y ?? 0)
       )
     );
     const dzWorld = (wScreenR?.z ?? 0) - (wScreenL?.z ?? 0);
-    const yawScale = worldLandmarks ? 1.05 : 1.15;
-    const yawAngle = clamp(Math.atan2(dzWorld * yawScale, dxWorld), -1.15, 1.15);
+
+    // Front vs back detection: anatomical left shoulder crosses raw X when rotating past 90 deg,
+    // reinforced by facial landmark visibility so side turns don't flip spuriously.
+    const lm2 = landmarks[2];
+    const lm5 = landmarks[5];
+    const anatomicalFront = lm11.x >= lm12.x;
+    const rawShoulderSpanNorm = Math.abs(lm11.x - lm12.x);
+    const faceVisible =
+      (lm0?.visibility ?? 0) >= 0.45 &&
+      ((lm2?.visibility ?? 0) >= 0.38 || (lm5?.visibility ?? 0) >= 0.38);
+
+    let facingBack = this.prev?.facingBack ?? false;
+    if (!anatomicalFront && !faceVisible && rawShoulderSpanNorm > 0.03) {
+      facingBack = true;
+    } else if (anatomicalFront && (faceVisible || rawShoulderSpanNorm > 0.055)) {
+      facingBack = false;
+    }
+
+    const frontHalfYaw = Math.atan2(dzWorld * 1.15, dxWorld);
+    let yawAngle = frontHalfYaw;
+    if (facingBack) {
+      const prevYawSign = (this.prev?.yawAngle ?? 0) >= 0 ? 1 : -1;
+      const turnDir = dzWorld === 0 ? prevYawSign : dzWorld < 0 ? 1 : -1;
+      yawAngle = turnDir > 0 ? Math.PI + frontHalfYaw : -Math.PI + frontHalfYaw;
+    }
 
     const w23 = wSrc[23];
     const w24 = wSrc[24];
@@ -660,6 +798,16 @@ export class PoseSmoother {
         (wScreenR?.y ?? 0) - (wScreenL?.y ?? 0),
         dzWorld
       )
+    );
+    const estWidthFromTorso = (shoulderSpan3D / wTorsoY) * torsoHeight;
+    const cosYawAbs = Math.max(0.18, Math.abs(Math.cos(yawAngle)));
+    const deprojectedPx = shoulderWidth / cosYawAbs;
+    const shoulderSpan3DPx = clamp(
+      worldLandmarks
+        ? cosYawAbs * deprojectedPx + (1 - cosYawAbs) * estWidthFromTorso
+        : deprojectedPx,
+      Math.max(40, torsoHeight * 0.48),
+      Math.max(120, torsoHeight * 1.15)
     );
     const wLeftElbow = wSrc[leftIs11 ? 13 : 14];
     const wRightElbow = wSrc[leftIs11 ? 14 : 13];
@@ -709,10 +857,12 @@ export class PoseSmoother {
       neckAnchor,
       hipCenter,
       shoulderWidth,
+      shoulderSpan3DPx,
       torsoHeight,
       rollAngle,
       yawAngle,
       pitchAngle,
+      facingBack,
       leftElbowZ,
       rightElbowZ,
       leftWristZ,
@@ -731,24 +881,79 @@ export class PoseSmoother {
     };
 
     if (!this.prev) {
+      this.filterPoint('ls', current.leftShoulder, dtSec, 1.5, 0.12);
+      this.filterPoint('rs', current.rightShoulder, dtSec, 1.5, 0.12);
+      this.filterPoint('le', current.leftElbow, dtSec, 1.5, 0.14);
+      this.filterPoint('re', current.rightElbow, dtSec, 1.5, 0.14);
+      this.filterPoint('lw', current.leftWrist, dtSec, 1.5, 0.15);
+      this.filterPoint('rw', current.rightWrist, dtSec, 1.5, 0.15);
+      this.filterPoint('lh', current.leftHip, dtSec, 1.5, 0.1);
+      this.filterPoint('rh', current.rightHip, dtSec, 1.5, 0.1);
+      this.filterPoint('nose', current.nose, dtSec, 1.5, 0.12);
+      this.filterPoint('chin', current.chinPoint, dtSec, 1.5, 0.12);
+      this.yawFilter.filter(current.yawAngle, dtSec);
+      this.pitchFilter.filter(current.pitchAngle, dtSec);
+      this.spanFilter.filter(current.shoulderSpan3DPx, dtSec);
       this.prev = current;
       return current;
     }
 
-    // Velocity-adaptive smoothing: steady when still, instant when swaying
-    const moveDist = Math.hypot(
-      current.shoulderCenter.x - this.prev.shoulderCenter.x,
-      current.shoulderCenter.y - this.prev.shoulderCenter.y
+    // One-Euro Filter (minCutoff=1.5, beta=0.12-0.15): rock-steady when still, instant snap when moving
+    const ls = this.filterPoint('ls', current.leftShoulder, dtSec, 1.5, 0.12)!;
+    const rs = this.filterPoint('rs', current.rightShoulder, dtSec, 1.5, 0.12)!;
+    const le = this.filterPoint('le', current.leftElbow, dtSec, 1.5, 0.14);
+    const re = this.filterPoint('re', current.rightElbow, dtSec, 1.5, 0.14);
+    const lw = this.filterPoint('lw', current.leftWrist, dtSec, 1.5, 0.15);
+    const rw = this.filterPoint('rw', current.rightWrist, dtSec, 1.5, 0.15);
+    const lh = this.filterPoint('lh', current.leftHip, dtSec, 1.5, 0.1)!;
+    const rh = this.filterPoint('rh', current.rightHip, dtSec, 1.5, 0.1)!;
+    const filteredNose = this.filterPoint('nose', current.nose, dtSec, 1.5, 0.12);
+    const filteredChin = this.filterPoint('chin', current.chinPoint, dtSec, 1.5, 0.12);
+
+    const sDx = Math.max(1, rs.x - ls.x);
+    const sDy = rs.y - ls.y;
+    const filteredShoulderW = Math.max(24, Math.hypot(sDx, sDy));
+    const filteredRoll = clamp(Math.atan2(sDy, sDx), -0.6, 0.6);
+    const filteredShoulderCenter = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 };
+    const filteredHipCenter = { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 };
+    const filteredTorsoH = Math.max(
+      48,
+      Math.hypot(
+        filteredHipCenter.x - filteredShoulderCenter.x,
+        filteredHipCenter.y - filteredShoulderCenter.y
+      )
     );
-    const widthDelta = Math.abs(current.shoulderWidth - this.prev.shoulderWidth);
-    const velocity = Math.max(moveDist, widthDelta);
-    const adaptiveAlpha = clamp(
-      this.baseAlpha + ((Math.max(0, velocity - 2)) / 16) * (0.88 - this.baseAlpha),
-      this.baseAlpha,
-      0.88
+    const filteredNeck = computeNeckAnchor(
+      filteredShoulderCenter,
+      filteredShoulderW,
+      filteredRoll,
+      filteredChin
     );
 
-    const smoothed = lerpTrackedPose(this.prev, current, adaptiveAlpha);
+    const smoothed: TrackedPose = {
+      ...current,
+      leftShoulder: ls,
+      rightShoulder: rs,
+      leftElbow: le,
+      rightElbow: re,
+      leftWrist: lw,
+      rightWrist: rw,
+      leftHip: lh,
+      rightHip: rh,
+      nose: filteredNose,
+      chinPoint: filteredChin,
+      shoulderCenter: filteredShoulderCenter,
+      hipCenter: filteredHipCenter,
+      neckAnchor: filteredNeck,
+      shoulderWidth: filteredShoulderW,
+      torsoHeight: filteredTorsoH,
+      rollAngle: filteredRoll,
+      shoulderSpan3DPx: this.spanFilter.filter(current.shoulderSpan3DPx, dtSec),
+      yawAngle: this.yawFilter.filter(current.yawAngle, dtSec),
+      pitchAngle: this.pitchFilter.filter(current.pitchAngle, dtSec),
+      leftArmAngle: le ? Math.atan2(le.y - ls.y, le.x - ls.x) : null,
+      rightArmAngle: re ? Math.atan2(re.y - rs.y, re.x - rs.x) : null,
+    };
     this.prev = smoothed;
     return smoothed;
   }
